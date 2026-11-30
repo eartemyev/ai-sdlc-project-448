@@ -1,7 +1,7 @@
-import { MantineProvider } from "@mantine/core";
-import { render, screen, within } from "@testing-library/react";
+﻿import { MantineProvider } from "@mantine/core";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { exportConfig } from "../app/config-file";
 import { seedConfig } from "../app/seed";
 import { STORAGE_KEY } from "../app/storage";
@@ -137,4 +137,216 @@ describe("экспорт конфигурации", () => {
       "access-policy-config.json",
     );
   });
+});
+
+it("ошибка границы отклоняет весь импорт и сохраняет прежний текст хранилища", async () => {
+  const before = exportConfig(seedConfig);
+  localStorage.setItem(STORAGE_KEY, before);
+  renderApp();
+  const broken = JSON.parse(before);
+  broken.permissions[1].expiresAt = "2026-02-30T09:00";
+  broken.permissions[0].serviceId = "mail";
+  await upload(JSON.stringify(broken));
+  expect(await screen.findByTestId("import-error")).toHaveTextContent(
+    /permissions\[1\].*expiresAt/,
+  );
+  expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("Учёт");
+  expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(5);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
+});
+
+it.each(["user:anna", "group:accounting"])(
+  "выдаёт временное %s рядом с постоянным через форму",
+  async (subject) => {
+    renderApp();
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), subject);
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "ledger");
+    const start = screen.getByTestId("permission-starts-at");
+    const end = screen.getByTestId("permission-expires-at");
+    expect(start).toHaveAttribute("type", "datetime-local");
+    expect(start).toHaveAttribute("step", "60");
+    expect(end).toHaveAttribute("type", "datetime-local");
+    expect(end).toHaveAttribute("step", "60");
+    fireEvent.change(start, { target: { value: "2026-03-01T09:00" } });
+    fireEvent.change(end, { target: { value: "2026-03-01T10:00" } });
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent(/^Разрешение выдано$/);
+    expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(6);
+    const saved = localStorage.getItem(STORAGE_KEY);
+    expect(JSON.parse(saved!).permissions[5]).toMatchObject({
+      startsAt: "2026-03-01T09:00",
+      expiresAt: "2026-03-01T10:00",
+    });
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent(
+      /^Это разрешение уже выдано$/,
+    );
+    fireEvent.change(end, { target: { value: "2026-03-01T08:00" } });
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent(/expiresAt/);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  },
+);
+
+it("редактирует выбранную запись, очищает срок и сохраняет независимый источник при отзыве", async () => {
+  const config = structuredClone(seedConfig);
+  Object.assign(config.permissions[0], {
+    startsAt: "2026-03-01T09:00",
+    expiresAt: "2026-03-01T10:00",
+  });
+  localStorage.setItem(STORAGE_KEY, exportConfig(config));
+  renderApp();
+  const events = userEvent.setup();
+  await events.click(screen.getByTestId("permission-edit-p1"));
+  expect(screen.getByTestId("permission-starts-at")).toHaveValue("2026-03-01T09:00");
+  fireEvent.change(screen.getByTestId("permission-expires-at"), {
+    target: { value: "2026-03-01T11:00" },
+  });
+  await events.click(screen.getByTestId("permission-save"));
+  expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("2026-03-01T11:00");
+  fireEvent.change(screen.getByTestId("permission-starts-at"), { target: { value: "" } });
+  fireEvent.change(screen.getByTestId("permission-expires-at"), { target: { value: "" } });
+  await events.click(screen.getByTestId("permission-save"));
+  expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("Без ограничения");
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions.slice(1)).toEqual(
+    config.permissions.slice(1),
+  );
+  await events.click(screen.getByTestId("permission-remove-p1"));
+  await pickAccess("anna", "ledger");
+  expect(screen.queryByTestId("permission-item-p1")).not.toBeInTheDocument();
+  expect(screen.getByTestId("access-sources")).toHaveTextContent("Бухгалтерия");
+});
+
+it("список обновляет состояние на границе текущей минуты", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-03-01T10:00:42"));
+  const config = structuredClone(seedConfig);
+  Object.assign(config.permissions[0], { expiresAt: "2026-03-01T10:00" });
+  localStorage.setItem(STORAGE_KEY, exportConfig(config));
+  const view = renderApp();
+  try {
+    expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("действует");
+    act(() => {
+      vi.advanceTimersByTime(18000);
+    });
+    expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("срок истёк");
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("завершает редактирование при импорте с повторным ID другого получателя", async () => {
+  const view = renderApp();
+  const events = userEvent.setup();
+  await events.click(screen.getByTestId("permission-edit-p1"));
+  fireEvent.change(screen.getByTestId("permission-starts-at"), {
+    target: { value: "2026-03-01T09:00" },
+  });
+  fireEvent.change(screen.getByTestId("permission-expires-at"), {
+    target: { value: "2026-03-01T10:00" },
+  });
+  const imported = structuredClone(seedConfig);
+  imported.permissions[0] = {
+    id: "p1",
+    subject: { type: "user", id: "boris" },
+    serviceId: "mail",
+    expiresAt: "2026-04-01T12:00",
+  };
+  await upload(exportConfig(imported));
+  await screen.findByTestId("import-status");
+
+  expect(screen.queryByTestId("permission-save")).not.toBeInTheDocument();
+  expect(screen.getByTestId("permission-subject-select")).toHaveValue("");
+  expect(screen.getByTestId("permission-service-select")).toHaveValue("");
+  expect(screen.getByTestId("permission-starts-at")).toHaveValue("");
+  expect(screen.getByTestId("permission-expires-at")).toHaveValue("");
+  expect(screen.getByTestId("permission-add")).toBeDisabled();
+  expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("Борис Каримов: Почта");
+  await events.click(screen.getByTestId("permission-add"));
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual(
+    JSON.parse(exportConfig(imported)),
+  );
+
+  await events.click(screen.getByTestId("permission-edit-p1"));
+  expect(screen.getByTestId("permission-subject-select")).toHaveValue("user:boris");
+  expect(screen.getByTestId("permission-service-select")).toHaveValue("mail");
+  expect(screen.getByTestId("permission-expires-at")).toHaveValue("2026-04-01T12:00");
+  fireEvent.change(screen.getByTestId("permission-expires-at"), {
+    target: { value: "2026-04-01T13:00" },
+  });
+  await events.click(screen.getByTestId("permission-save"));
+  imported.permissions[0].expiresAt = "2026-04-01T13:00";
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual(
+    JSON.parse(exportConfig(imported)),
+  );
+  view.unmount();
+  renderApp();
+  expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("Борис Каримов: Почта");
+  expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("2026-04-01T13:00");
+});
+
+it.each([
+  ["user:anna", "permission-starts-at", "startsAt", "expiresAt"],
+  ["user:anna", "permission-expires-at", "expiresAt", "startsAt"],
+  ["group:accounting", "permission-starts-at", "startsAt", "expiresAt"],
+  ["group:accounting", "permission-expires-at", "expiresAt", "startsAt"],
+])("выдаёт %s через форму только с %s", async (subject, field, present, absent) => {
+  const view = renderApp();
+  const events = userEvent.setup();
+  await events.selectOptions(screen.getByTestId("permission-subject-select"), subject);
+  await events.selectOptions(screen.getByTestId("permission-service-select"), "ledger");
+  fireEvent.change(screen.getByTestId(field), {
+    target: { value: "2026-03-01T09:00" },
+  });
+  await events.click(screen.getByTestId("permission-add"));
+
+  expect(screen.getByTestId("permission-message")).toHaveTextContent(/^Разрешение выдано$/);
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)!);
+  const permission = saved.permissions[5];
+  const [type, id] = subject.split(":");
+  expect(saved.permissions).toHaveLength(6);
+  expect(permission).toMatchObject({
+    subject: { type, id },
+    serviceId: "ledger",
+    [present]: "2026-03-01T09:00",
+  });
+  expect(permission).not.toHaveProperty(absent);
+  expect(saved.permissions.slice(0, 5)).toEqual(seedConfig.permissions);
+  const exported = JSON.parse(
+    decodeURIComponent(
+      screen.getByTestId("export-link").getAttribute("href")!.split("charset=utf-8,")[1],
+    ),
+  );
+  expect(exported).toEqual(saved);
+  view.unmount();
+  renderApp();
+  expect(screen.getByTestId(`permission-item-${permission.id}`)).toHaveTextContent(
+    "2026-03-01T09:00",
+  );
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual(saved);
+});
+
+it("сохраняет редактирование и введённые границы при отклонённом импорте", async () => {
+  renderApp();
+  const events = userEvent.setup();
+  await events.click(screen.getByTestId("permission-edit-p1"));
+  fireEvent.change(screen.getByTestId("permission-expires-at"), {
+    target: { value: "2026-03-01T10:00" },
+  });
+  await upload("{oops");
+  await screen.findByTestId("import-error");
+
+  expect(screen.getByTestId("permission-save")).toBeEnabled();
+  expect(screen.getByTestId("permission-subject-select")).toHaveValue("user:anna");
+  expect(screen.getByTestId("permission-service-select")).toHaveValue("ledger");
+  expect(screen.getByTestId("permission-expires-at")).toHaveValue("2026-03-01T10:00");
+  expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  await events.click(screen.getByTestId("permission-save"));
+  expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("2026-03-01T10:00");
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions).toEqual([
+    { ...seedConfig.permissions[0], expiresAt: "2026-03-01T10:00" },
+    ...seedConfig.permissions.slice(1),
+  ]);
 });

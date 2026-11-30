@@ -1,0 +1,187 @@
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { useSimulator } from "./index";
+import { STORAGE_KEY } from "./storage";
+
+const bounds = { startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T10:00" };
+const subject = { type: "user" as const, id: "anna" };
+
+describe("операции приложения со сроками", () => {
+  it("выдаёт временное рядом с постоянным, ошибку и дубликат не сохраняет", () => {
+    const { result } = renderHook(() => useSimulator());
+    act(() => {
+      expect(result.current.grantPermission(subject, "ledger", bounds)).toBe("granted");
+    });
+    expect(result.current.config.permissions.at(-1)).toMatchObject(bounds);
+    const before = result.current.config;
+    const saved = localStorage.getItem(STORAGE_KEY);
+    act(() => {
+      expect(result.current.grantPermission(subject, "ledger", bounds)).toBe("exists");
+    });
+    act(() => {
+      expect(
+        result.current.grantPermission(subject, "ledger", {
+          startsAt: bounds.expiresAt,
+          expiresAt: bounds.startsAt,
+        }),
+      ).toEqual({ error: expect.stringMatching(/expiresAt/) });
+    });
+    expect(result.current.config).toBe(before);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  });
+});
+
+it("редактирует только сроки выбранного ID, очищает границы и исключает себя из дубликатов", () => {
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.grantPermission(subject, "ledger", bounds);
+  });
+  const id = result.current.config.permissions.at(-1)!.id;
+  const neighbors = result.current.config.permissions.slice(0, -1);
+  act(() => {
+    expect(result.current.updatePermission(id, bounds)).toBe("updated");
+  });
+  act(() => {
+    expect(result.current.updatePermission(id, { ...bounds, expiresAt: "2026-03-01T11:00" })).toBe(
+      "updated",
+    );
+  });
+  expect(result.current.config.permissions.at(-1)).toEqual({
+    id,
+    subject,
+    serviceId: "ledger",
+    startsAt: bounds.startsAt,
+    expiresAt: "2026-03-01T11:00",
+  });
+  act(() => {
+    result.current.updatePermission(id, { expiresAt: "2026-03-01T11:00" });
+  });
+  expect(result.current.config.permissions.at(-1)).not.toHaveProperty("startsAt");
+  const saved = localStorage.getItem(STORAGE_KEY);
+  act(() => {
+    expect(result.current.updatePermission(id, {})).toBe("exists");
+  });
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  act(() => {
+    expect(result.current.updatePermission(id, { expiresAt: "invalid" })).toEqual({
+      error: expect.any(String),
+    });
+  });
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  act(() => {
+    result.current.revokePermission("p1");
+  });
+  act(() => {
+    expect(result.current.updatePermission(id, {})).toBe("updated");
+  });
+  expect(result.current.config.permissions.at(-1)).toEqual({ id, subject, serviceId: "ledger" });
+  expect(result.current.config.permissions.slice(0, -1)).toEqual(neighbors.slice(1));
+});
+
+it("обновляет текущее состояние по минуте, фокусу и видимости и снимает таймер", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-03-01T08:59:42"));
+  const { result, unmount } = renderHook(() => useSimulator());
+  try {
+    act(() => {
+      result.current.grantPermission(subject, "ledger", bounds);
+    });
+    const id = result.current.config.permissions.at(-1)!.id;
+    expect(result.current.permissionState(id)).toBe("not-started");
+    act(() => {
+      vi.advanceTimersByTime(18000);
+    });
+    expect(result.current.permissionState(id)).toBe("active");
+    vi.setSystemTime(new Date("2026-03-01T10:01"));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(result.current.permissionState(id)).toBe("expired");
+    vi.setSystemTime(new Date("2026-03-01T08:59"));
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(result.current.permissionState(id)).toBe("not-started");
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("инициализирует локальный выбранный момент и сохраняет его при смене дня и фокуса", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-03-01T09:15:42"));
+  const { result, unmount } = renderHook(() => useSimulator());
+  try {
+    const expected = "2026-03-01T09:15";
+    expect(result.current.evaluationTime).toBe(expected);
+    act(() => {
+      result.current.setEvaluationTime("2026-03-01T09:30");
+    });
+    vi.setSystemTime(new Date("2026-03-02T09:15:42Z"));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.advanceTimersByTime(60000);
+    });
+    expect(result.current.evaluationTime).toBe("2026-03-01T09:30");
+    expect(result.current.evaluationError).toBeNull();
+    expect(result.current.config).not.toHaveProperty("evaluationTime");
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["0001-01-01T09:00", "0099-12-31T23:59", "2026-03-01T09:30"])(
+  "преобразует %s в локальный Date без сдвига года и времени",
+  (value) => {
+    const { result } = renderHook(() => useSimulator());
+    act(() => {
+      result.current.grantPermission(subject, "mail", { startsAt: value, expiresAt: value });
+      result.current.setEvaluationTime(value);
+    });
+    expect(result.current.evaluationError).toBeNull();
+    expect(result.current.checkAccess("anna", "mail")?.granted).toBe(true);
+    expect(result.current.evaluationTime).toBe(value);
+  },
+);
+
+it.each(["", "2026-02-30T09:00", "2026-03-01T09:00Z"])(
+  "скрывает расчёт при неверном моменте %s",
+  (value) => {
+    const { result } = renderHook(() => useSimulator());
+    act(() => {
+      result.current.setEvaluationTime(value);
+    });
+    expect(result.current.evaluationError).toEqual(expect.any(String));
+    expect(result.current.checkAccess("anna", "ledger")).toBeNull();
+  },
+);
+
+it("отклоняет пропущенное время и принимает повторяющееся локальное время", () => {
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== "America/Los_Angeles") return;
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.setEvaluationTime("2026-03-08T02:30");
+  });
+  expect(result.current.evaluationTime).toBe("2026-03-08T02:30");
+  expect(result.current.evaluationError).toEqual(expect.any(String));
+  expect(result.current.checkAccess("anna", "ledger")).toBeNull();
+  act(() => {
+    result.current.grantPermission(subject, "mail", {
+      startsAt: "2026-11-01T01:30",
+      expiresAt: "2026-11-01T01:30",
+    });
+    result.current.setEvaluationTime("2026-11-01T01:30");
+  });
+  expect(result.current.checkAccess("anna", "mail")?.granted).toBe(true);
+});

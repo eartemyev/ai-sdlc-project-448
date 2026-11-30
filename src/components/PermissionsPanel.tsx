@@ -1,10 +1,20 @@
-import { Button, Group, NativeSelect, Paper, Stack, Text, Title } from "@mantine/core";
+import { Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
-import type { Config, GrantResult, Permission, Subject } from "../app";
+import type {
+  Config,
+  GrantResult,
+  Permission,
+  Subject,
+  PermissionBounds,
+  EditResult,
+  PermissionState,
+} from "../app";
 
 type Props = {
   config: Config;
-  onGrant: (subject: Subject, serviceId: string) => GrantResult;
+  onGrant: (subject: Subject, serviceId: string, bounds?: PermissionBounds) => GrantResult;
+  onEdit: (permissionId: string, bounds: PermissionBounds) => EditResult;
+  permissionState: (permissionId: string) => PermissionState;
   onRevoke: (permissionId: string) => void;
 };
 
@@ -26,9 +36,12 @@ const toSubject = (value: string): Subject | null => {
   return (type === "user" || type === "group") && id ? { type, id } : null;
 };
 
-export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
+export const PermissionsPanel = ({ config, onGrant, onEdit, permissionState, onRevoke }: Props) => {
+  const [editingId, setEditingId] = useState("");
   const [subjectValue, setSubjectValue] = useState("");
   const [serviceId, setServiceId] = useState("");
+  const [startsAt, setStartsAt] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
   const [message, setMessage] = useState("");
 
   const subject = toSubject(subjectValue);
@@ -37,8 +50,19 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
     if (!subject || !serviceId) {
       return;
     }
+    const bounds = {
+      ...(startsAt ? { startsAt } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+    };
+    const result = editingId ? onEdit(editingId, bounds) : onGrant(subject, serviceId, bounds);
     setMessage(
-      onGrant(subject, serviceId) === "exists" ? "Это разрешение уже выдано" : "Разрешение выдано",
+      typeof result === "object"
+        ? result.error
+        : result === "exists"
+          ? "Это разрешение уже выдано"
+          : editingId
+            ? "Срок сохранён"
+            : "Разрешение выдано",
     );
   };
 
@@ -54,12 +78,43 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
             justify="space-between"
             data-testid={`permission-item-${permission.id}`}
           >
-            <Text>{describePermission(permission, config)}</Text>
+            <Stack gap={2}>
+              <Text>{describePermission(permission, config)}</Text>
+              <Text size="sm">
+                {permission.startsAt ?? "Без ограничения начала"} —{" "}
+                {permission.expiresAt ?? "Без ограничения окончания"}
+              </Text>
+              <Text size="sm">
+                {
+                  { active: "действует", "not-started": "ещё не действует", expired: "срок истёк" }[
+                    permissionState(permission.id)
+                  ]
+                }
+              </Text>
+            </Stack>
+            <Button
+              variant="default"
+              size="xs"
+              data-testid={`permission-edit-${permission.id}`}
+              onClick={() => {
+                setEditingId(permission.id);
+                setSubjectValue(`${permission.subject.type}:${permission.subject.id}`);
+                setServiceId(permission.serviceId);
+                setStartsAt(permission.startsAt ?? "");
+                setExpiresAt(permission.expiresAt ?? "");
+                setMessage("");
+              }}
+            >
+              Изменить срок
+            </Button>
             <Button
               variant="default"
               size="xs"
               data-testid={`permission-remove-${permission.id}`}
-              onClick={() => onRevoke(permission.id)}
+              onClick={() => {
+                onRevoke(permission.id);
+                if (editingId === permission.id) setEditingId("");
+              }}
             >
               Отозвать
             </Button>
@@ -67,6 +122,7 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
         ))}
         <Group align="flex-end">
           <NativeSelect
+            disabled={!!editingId}
             label="Кому выдать"
             data-testid="permission-subject-select"
             value={subjectValue}
@@ -81,6 +137,7 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
             ]}
           />
           <NativeSelect
+            disabled={!!editingId}
             label="К какому сервису"
             data-testid="permission-service-select"
             value={serviceId}
@@ -90,10 +147,43 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
               ...config.services.map((service) => ({ value: service.id, label: service.name })),
             ]}
           />
-          <Button data-testid="permission-add" disabled={!subject || !serviceId} onClick={grant}>
-            Выдать
+          <TextInput
+            label="Начало действия"
+            type="datetime-local"
+            step={60}
+            data-testid="permission-starts-at"
+            value={startsAt}
+            onChange={(event) => setStartsAt(event.currentTarget.value)}
+          />
+          <TextInput
+            label="Окончание действия"
+            type="datetime-local"
+            step={60}
+            data-testid="permission-expires-at"
+            value={expiresAt}
+            onChange={(event) => setExpiresAt(event.currentTarget.value)}
+          />
+          <Button
+            data-testid={editingId ? "permission-save" : "permission-add"}
+            disabled={!subject || !serviceId}
+            onClick={grant}
+          >
+            {editingId ? "Сохранить срок" : "Выдать"}
           </Button>
         </Group>
+        {editingId && (
+          <Button
+            variant="subtle"
+            onClick={() => {
+              setEditingId("");
+              setStartsAt("");
+              setExpiresAt("");
+              setMessage("");
+            }}
+          >
+            Завершить редактирование
+          </Button>
+        )}
         {message && <Text data-testid="permission-message">{message}</Text>}
       </Stack>
     </Paper>

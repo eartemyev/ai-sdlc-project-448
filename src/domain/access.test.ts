@@ -51,10 +51,32 @@ describe("calculateAccess", () => {
     ]);
   });
 
-  it("называет источники нескольких групп", () => {
-    const result = calculateAccess(config, { userId: "anna", serviceId: "ledger", at });
-
-    expect(result.sources).toEqual([{ kind: "group", permissionId: "p2", groupId: "accounting" }]);
+  it("называет все действующие источники нескольких групп на один сервис", () => {
+    const multipleGroups: Config = {
+      ...config,
+      permissions: [
+        config.permissions[1],
+        {
+          ...config.permissions[2],
+          serviceId: "ledger",
+          startsAt: "2026-03-01T09:00",
+          expiresAt: "2026-03-01T10:00",
+        },
+      ],
+    };
+    expect(
+      calculateAccess(multipleGroups, {
+        userId: "anna",
+        serviceId: "ledger",
+        at: new Date("2026-03-01T09:30"),
+      }),
+    ).toEqual({
+      granted: true,
+      sources: [
+        { kind: "group", permissionId: "p2", groupId: "accounting" },
+        { kind: "group", permissionId: "p3", groupId: "support" },
+      ],
+    });
   });
 
   it("не даёт доступ без разрешений", () => {
@@ -82,5 +104,256 @@ describe("calculateAccess", () => {
     });
 
     expect(early).toEqual(late);
+  });
+});
+
+describe("включённые локальные границы", () => {
+  it.each([
+    ["08:59", false],
+    ["09:00", true],
+    ["09:30", true],
+    ["10:00", true],
+    ["10:01", false],
+  ])("интервал 09:00–10:00 в %s: %s", (time, granted) => {
+    const timed: Config = {
+      ...config,
+      permissions: [
+        { ...config.permissions[0], startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T10:00" },
+      ],
+    };
+    expect(
+      calculateAccess(timed, {
+        userId: "boris",
+        serviceId: "ledger",
+        at: new Date(`2026-03-01T${time}:59`),
+      }).granted,
+    ).toBe(granted);
+  });
+});
+
+it.each([
+  [{ startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T09:00" }, "2026-03-01T08:59:00", false],
+  [{ startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T09:00" }, "2026-03-01T09:00:00", true],
+  [{ startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T09:00" }, "2026-03-01T09:00:59", true],
+  [{ startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T09:00" }, "2026-03-01T09:01:00", false],
+  [{ startsAt: "2026-03-01T09:00" }, "2026-03-01T08:59:59", false],
+  [{ startsAt: "2026-03-01T09:00" }, "2026-03-01T09:00:00", true],
+  [{ startsAt: "2026-03-01T09:00" }, "2040-01-01T00:00:00", true],
+  [{ expiresAt: "2026-03-01T10:00" }, "2020-01-01T00:00:00", true],
+  [{ expiresAt: "2026-03-01T10:00" }, "2026-03-01T10:00:00", true],
+  [{ expiresAt: "2026-03-01T10:00" }, "2026-03-01T10:01:00", false],
+  [{ startsAt: "2026-03-01T23:59", expiresAt: "2026-03-02T00:00" }, "2026-03-02T00:00:59", true],
+  [{ startsAt: "2026-03-01T23:59", expiresAt: "2026-03-02T00:00" }, "2026-03-02T00:01:00", false],
+  [{}, "2040-01-01T00:00:00", true],
+])("оценивает %j в %s", (bounds, time, granted) => {
+  const timed: Config = { ...config, permissions: [{ ...config.permissions[0], ...bounds }] };
+  expect(
+    calculateAccess(timed, { userId: "boris", serviceId: "ledger", at: new Date(time) }).granted,
+  ).toBe(granted);
+});
+
+it("объясняет недействующие источники, сохраняя порядок и независимый доступ", () => {
+  const timed: Config = {
+    ...config,
+    permissions: [
+      {
+        id: "g-expired",
+        subject: { type: "group", id: "support" },
+        serviceId: "mail",
+        expiresAt: "2026-03-01T09:00",
+      },
+      {
+        id: "g-active",
+        subject: { type: "group", id: "support" },
+        serviceId: "mail",
+        startsAt: "2026-03-01T09:00",
+        expiresAt: "2026-03-01T10:00",
+      },
+      {
+        id: "u-future",
+        subject: { type: "user", id: "anna" },
+        serviceId: "mail",
+        startsAt: "2026-03-01T10:00",
+      },
+      { id: "u-active", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+      {
+        id: "u-expired",
+        subject: { type: "user", id: "anna" },
+        serviceId: "mail",
+        expiresAt: "2026-03-01T09:00",
+      },
+      {
+        id: "foreign",
+        subject: { type: "user", id: "boris" },
+        serviceId: "mail",
+        expiresAt: "2026-03-01T09:00",
+      },
+      {
+        id: "foreign-group",
+        subject: { type: "group", id: "unknown" },
+        serviceId: "mail",
+        expiresAt: "2026-03-01T09:00",
+      },
+      {
+        id: "foreign-service",
+        subject: { type: "user", id: "anna" },
+        serviceId: "ledger",
+        expiresAt: "2026-03-01T09:00",
+      },
+    ],
+  };
+  const before = structuredClone(timed);
+  const query = { userId: "anna", serviceId: "mail", at: new Date("2026-03-01T09:30:59") };
+  const result = calculateAccess(timed, query);
+  expect(result).toEqual({
+    granted: true,
+    sources: [
+      { kind: "direct", permissionId: "u-active" },
+      { kind: "group", permissionId: "g-active", groupId: "support" },
+    ],
+    inactiveSources: [
+      {
+        kind: "direct",
+        permissionId: "u-future",
+        startsAt: "2026-03-01T10:00",
+        reason: "not-started",
+      },
+      {
+        kind: "direct",
+        permissionId: "u-expired",
+        expiresAt: "2026-03-01T09:00",
+        reason: "expired",
+      },
+      {
+        kind: "group",
+        permissionId: "g-expired",
+        groupId: "support",
+        expiresAt: "2026-03-01T09:00",
+        reason: "expired",
+      },
+    ],
+  });
+  expect(calculateAccess(timed, query)).toEqual(result);
+  expect(timed).toEqual(before);
+  expect(query.at.getSeconds()).toBe(59);
+});
+
+it("сохраняет постоянный источник рядом с временным и объясняет полный отказ", () => {
+  const permanent = {
+    id: "permanent",
+    subject: { type: "user" as const, id: "anna" },
+    serviceId: "mail",
+  };
+  const temporary = {
+    ...permanent,
+    id: "temporary",
+    startsAt: "2026-03-01T09:00",
+    expiresAt: "2026-03-01T10:00",
+  };
+  const timed = { ...config, permissions: [permanent, temporary] };
+  const query = { userId: "anna", serviceId: "mail", at: new Date("2026-03-01T09:30") };
+  expect(calculateAccess(timed, query).sources.map((s) => s.permissionId)).toEqual([
+    "permanent",
+    "temporary",
+  ]);
+  query.at = new Date("2026-03-01T10:01");
+  expect(calculateAccess(timed, query).sources).toEqual([
+    { kind: "direct", permissionId: "permanent" },
+  ]);
+  const inactive = calculateAccess(
+    {
+      ...timed,
+      permissions: [
+        temporary,
+        { ...temporary, id: "future", startsAt: "2027-01-01T00:00", expiresAt: undefined },
+      ],
+    },
+    query,
+  );
+  expect(inactive.granted).toBe(false);
+  expect(inactive.sources).toEqual([]);
+  expect(inactive.inactiveSources?.map((s) => s.reason)).toEqual(["expired", "not-started"]);
+});
+
+it.each(["2026-03-01T08:59", "2026-03-01T09:30", "2026-03-01T10:01"])(
+  "оценивает временную группу в %s",
+  (time) => {
+    const timed: Config = {
+      ...config,
+      permissions: [
+        {
+          id: "timed-group",
+          subject: { type: "group", id: "support" },
+          serviceId: "mail",
+          startsAt: "2026-03-01T09:00",
+          expiresAt: "2026-03-01T10:00",
+        },
+      ],
+    };
+    const result = calculateAccess(timed, {
+      userId: "boris",
+      serviceId: "mail",
+      at: new Date(time),
+    });
+    expect(result.sources).toEqual(
+      time.endsWith("09:30")
+        ? [{ kind: "group", permissionId: "timed-group", groupId: "support" }]
+        : [],
+    );
+  },
+);
+
+it("оба повторения локальной минуты при переводе часов имеют одинаковый доступ", () => {
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== "America/Los_Angeles") return;
+  const timed: Config = {
+    ...config,
+    permissions: [
+      { ...config.permissions[0], startsAt: "2026-11-01T01:30", expiresAt: "2026-11-01T01:30" },
+    ],
+  };
+  for (const instant of ["2026-11-01T08:30:59Z", "2026-11-01T09:30:59Z"]) {
+    expect(
+      calculateAccess(timed, { userId: "boris", serviceId: "ledger", at: new Date(instant) })
+        .sources,
+    ).toEqual([{ kind: "direct", permissionId: "p1" }]);
+  }
+});
+
+it("сохраняет порядок p2, p1, p4, p3 и отдельные разрешения одной группы", () => {
+  const multiplePermissions: Config = {
+    ...config,
+    permissions: [
+      { id: "p4", subject: { type: "group", id: "support" }, serviceId: "mail" },
+      { id: "p2", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+      {
+        id: "p3",
+        subject: { type: "group", id: "support" },
+        serviceId: "mail",
+        startsAt: "2026-03-01T09:00",
+        expiresAt: "2026-03-01T10:00",
+      },
+      {
+        id: "p1",
+        subject: { type: "user", id: "anna" },
+        serviceId: "mail",
+        startsAt: "2026-03-01T09:00",
+        expiresAt: "2026-03-01T10:00",
+      },
+    ],
+  };
+  expect(
+    calculateAccess(multiplePermissions, {
+      userId: "anna",
+      serviceId: "mail",
+      at: new Date("2026-03-01T09:30"),
+    }),
+  ).toEqual({
+    granted: true,
+    sources: [
+      { kind: "direct", permissionId: "p2" },
+      { kind: "direct", permissionId: "p1" },
+      { kind: "group", permissionId: "p4", groupId: "support" },
+      { kind: "group", permissionId: "p3", groupId: "support" },
+    ],
   });
 });

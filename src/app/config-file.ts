@@ -1,3 +1,4 @@
+import { validateBounds } from "./local-time";
 import type { Config, Group, Permission, Service, User } from "../domain/model";
 
 // Формат файла конфигурации (JSON, одинаковый для экспорта, импорта и хранения в браузере):
@@ -6,12 +7,14 @@ import type { Config, Group, Permission, Service, User } from "../domain/model";
 //     "users": [{ "id", "name", "groupIds": [groupId] }],
 //     "groups": [{ "id", "name" }],
 //     "services": [{ "id", "name" }],
-//     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId" }]
+//     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId", "startsAt"?, "expiresAt"? }]
 //   }
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
 // существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются: новые
 // поля добавляются как необязательные, версия растёт только при несовместимой правке.
 
+// Границы — существующее локальное YYYY-MM-DDTHH:mm, без секунд и пояса.
+// Обе включены; отсутствующее поле снимает ограничение с соответствующей стороны.
 export const CONFIG_VERSION = 1;
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] };
@@ -96,7 +99,10 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
     errors.push(`${where}: тип субъекта должен быть user или group`);
     return null;
   }
+  errors.push(...validateBounds(item).map((error) => `${where}: ${error}`));
   return {
+    ...(typeof item.startsAt === "string" ? { startsAt: item.startsAt } : {}),
+    ...(typeof item.expiresAt === "string" ? { expiresAt: item.expiresAt } : {}),
     id: readText(item, "id", where, errors),
     subject: { type: subject.type, id: readText(subject, "id", `${where}.subject`, errors) },
     serviceId: readText(item, "serviceId", where, errors),

@@ -1,4 +1,5 @@
-import type { Config, Subject } from "../domain/model";
+import { validateBounds } from "./local-time";
+import type { Config, Subject, Permission } from "../domain/model";
 
 const sameSubject = (left: Subject, right: Subject): boolean =>
   left.type === right.type && left.id === right.id;
@@ -12,10 +13,21 @@ const nextPermissionId = (config: Config): string => {
   return `p${number}`;
 };
 
-/** Выдаёт постоянное разрешение. Если такое уже есть, конфигурация не меняется. */
-export const addPermission = (config: Config, subject: Subject, serviceId: string): Config => {
+/** Выдаёт разрешение. Если такое уже есть, конфигурация не меняется. */
+export const addPermission = (
+  config: Config,
+  subject: Subject,
+  serviceId: string,
+  bounds: Pick<Permission, "startsAt" | "expiresAt"> = {},
+): Config => {
+  const errors = validateBounds(bounds);
+  if (errors.length) throw new Error(errors.join("; "));
   const exists = config.permissions.some(
-    (permission) => sameSubject(permission.subject, subject) && permission.serviceId === serviceId,
+    (permission) =>
+      sameSubject(permission.subject, subject) &&
+      permission.serviceId === serviceId &&
+      permission.startsAt === bounds.startsAt &&
+      permission.expiresAt === bounds.expiresAt,
   );
   if (exists) {
     return config;
@@ -24,7 +36,7 @@ export const addPermission = (config: Config, subject: Subject, serviceId: strin
     ...config,
     permissions: [
       ...config.permissions,
-      { id: nextPermissionId(config), subject: { ...subject }, serviceId },
+      { id: nextPermissionId(config), subject: { ...subject }, serviceId, ...bounds },
     ],
   };
 };
@@ -34,3 +46,37 @@ export const removePermission = (config: Config, permissionId: string): Config =
   ...config,
   permissions: config.permissions.filter(({ id }) => id !== permissionId),
 });
+
+/** Меняет только границы выбранной записи, не объединяя независимые разрешения. */
+export const editPermission = (
+  config: Config,
+  permissionId: string,
+  bounds: Pick<Permission, "startsAt" | "expiresAt">,
+): Config => {
+  const errors = validateBounds(bounds);
+  if (errors.length) throw new Error(errors.join("; "));
+  const selected = config.permissions.find(({ id }) => id === permissionId);
+  if (!selected) throw new Error("Разрешение не найдено");
+  const duplicate = config.permissions.some(
+    (permission) =>
+      permission.id !== permissionId &&
+      sameSubject(permission.subject, selected.subject) &&
+      permission.serviceId === selected.serviceId &&
+      permission.startsAt === bounds.startsAt &&
+      permission.expiresAt === bounds.expiresAt,
+  );
+  if (duplicate) return config;
+  return {
+    ...config,
+    permissions: config.permissions.map((permission) =>
+      permission.id === permissionId
+        ? {
+            id: permission.id,
+            subject: permission.subject,
+            serviceId: permission.serviceId,
+            ...bounds,
+          }
+        : permission,
+    ),
+  };
+};

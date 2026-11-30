@@ -1,4 +1,4 @@
-import { Container, List, NativeSelect, Paper, Stack, Text, Title } from "@mantine/core";
+import { Container, List, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
 import { useSimulator } from "../app";
 import type { AccessSource, Config } from "../app";
@@ -14,8 +14,20 @@ const describeSource = (source: AccessSource, config: Config): string => {
 };
 
 export const App = () => {
-  const { config, checkAccess, grantPermission, revokePermission, exportJson, importJson } =
-    useSimulator();
+  const {
+    config,
+    checkAccess,
+    grantPermission,
+    revokePermission,
+    updatePermission,
+    permissionState,
+    exportJson,
+    importJson,
+    evaluationTime,
+    setEvaluationTime,
+    evaluationError,
+  } = useSimulator();
+  const [permissionsEditorVersion, setPermissionsEditorVersion] = useState(0);
   const [selectedUserId, setUserId] = useState("");
   const [selectedServiceId, setServiceId] = useState("");
   const [selectedGroupId, setGroupId] = useState("");
@@ -82,13 +94,29 @@ export const App = () => {
             ...config.services.map((service) => ({ value: service.id, label: service.name })),
           ]}
         />
+        <TextInput
+          label="Момент проверки"
+          type="datetime-local"
+          step={60}
+          data-testid="evaluation-time"
+          value={evaluationTime}
+          onChange={(event) => setEvaluationTime(event.currentTarget.value)}
+          error={!!evaluationError}
+        />
+        {evaluationError && (
+          <Text c="red" role="alert" data-testid="evaluation-error">
+            {evaluationError}
+          </Text>
+        )}
         <Paper withBorder p="md">
           <Text data-testid="access-result" fw={600}>
-            {result === null
-              ? "Выберите сотрудника и сервис"
-              : result.granted
-                ? "Доступ есть"
-                : "Доступа нет"}
+            {evaluationError
+              ? evaluationError
+              : result === null
+                ? "Выберите сотрудника и сервис"
+                : result.granted
+                  ? "Доступ есть"
+                  : "Доступа нет"}
           </Text>
           {result?.granted && (
             <List data-testid="access-sources" mt="sm">
@@ -97,9 +125,41 @@ export const App = () => {
               ))}
             </List>
           )}
+          {result?.inactiveSources && (
+            <Stack gap="xs" mt="sm">
+              <Text fw={600}>Недействующие разрешения</Text>
+              <List data-testid="inactive-access-sources">
+                {result.inactiveSources.map((source) => (
+                  <List.Item key={source.permissionId}>
+                    {describeSource(source, config)}
+                    {source.kind === "direct"
+                      ? ` сотрудника «${config.users.find(({ id }) => id === userId)?.name ?? userId}»`
+                      : ""}
+                    : {source.reason === "not-started" ? "ещё не действует" : "срок истёк"};{" "}
+                    {source.startsAt ?? "Без ограничения начала"} —{" "}
+                    {source.expiresAt ?? "Без ограничения окончания"}
+                  </List.Item>
+                ))}
+              </List>
+            </Stack>
+          )}
         </Paper>
-        <PermissionsPanel config={config} onGrant={grantPermission} onRevoke={revokePermission} />
-        <ConfigTransfer exportJson={exportJson} onImport={importJson} />
+        <PermissionsPanel
+          key={permissionsEditorVersion}
+          config={config}
+          onGrant={grantPermission}
+          onRevoke={revokePermission}
+          onEdit={updatePermission}
+          permissionState={permissionState}
+        />
+        <ConfigTransfer
+          exportJson={exportJson}
+          onImport={(text) => {
+            const result = importJson(text);
+            if (result.ok) setPermissionsEditorVersion((version) => version + 1);
+            return result;
+          }}
+        />
       </Stack>
     </Container>
   );

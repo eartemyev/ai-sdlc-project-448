@@ -66,3 +66,24 @@ describe("отзыв разрешения", () => {
     expect(removePermission(seedConfig, "missing")).toEqual(seedConfig);
   });
 });
+
+it("выдаёт отдельные интервалы рядом с постоянным и отклоняет точный дубликат", () => {
+  const bounds = { startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T10:00" };
+  const subject = { type: "user" as const, id: "anna" };
+  const first = addPermission(seedConfig, subject, "ledger", bounds);
+  expect(first.permissions).toHaveLength(6);
+  expect(first.permissions[5]).toMatchObject(bounds);
+  expect(addPermission(first, subject, "ledger", bounds)).toBe(first);
+  const second = addPermission(first, subject, "ledger", {
+    ...bounds,
+    expiresAt: "2026-03-01T11:00",
+  });
+  expect(second.permissions).toHaveLength(7);
+  expect(() =>
+    addPermission(second, subject, "ledger", {
+      startsAt: bounds.expiresAt,
+      expiresAt: bounds.startsAt,
+    }),
+  ).toThrow(/expiresAt/);
+  expect(first.permissions.slice(0, 5)).toEqual(seedConfig.permissions);
+});

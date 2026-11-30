@@ -1,4 +1,21 @@
-import type { Config } from "./model";
+import type { Config, Permission } from "./model";
+
+export const localMinute = (date: Date): string => {
+  const pad = (value: number, width = 2) => String(value).padStart(width, "0");
+  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+export type PermissionState = "active" | "not-started" | "expired";
+
+export const evaluatePermission = (
+  permission: Pick<Permission, "startsAt" | "expiresAt">,
+  at: Date,
+): PermissionState => {
+  const minute = localMinute(at);
+  if (permission.startsAt && minute < permission.startsAt) return "not-started";
+  if (permission.expiresAt && minute > permission.expiresAt) return "expired";
+  return "active";
+};
 
 export type AccessQuery = {
   userId: string;
@@ -11,24 +28,46 @@ export type AccessSource =
   | { kind: "direct"; permissionId: string }
   | { kind: "group"; permissionId: string; groupId: string };
 
-export type AccessResult = { granted: boolean; sources: AccessSource[] };
+export type InactiveAccessSource = AccessSource & {
+  startsAt?: string;
+  expiresAt?: string;
+  reason: "not-started" | "expired";
+};
+export type AccessResult = {
+  granted: boolean;
+  sources: AccessSource[];
+  inactiveSources?: InactiveAccessSource[];
+};
 
 export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
-  const user = config.users.find((candidate) => candidate.id === query.userId);
-  const groupIds = user?.groupIds ?? [];
-  const forService = config.permissions.filter(
-    (permission) => permission.serviceId === query.serviceId,
+  const groupIds = config.users.find(({ id }) => id === query.userId)?.groupIds ?? [];
+  const forService = config.permissions.filter(({ serviceId }) => serviceId === query.serviceId);
+  const direct = forService.filter(
+    ({ subject }) => subject.type === "user" && subject.id === query.userId,
   );
-
-  const direct: AccessSource[] = forService
-    .filter(({ subject }) => subject.type === "user" && subject.id === query.userId)
-    .map(({ id }) => ({ kind: "direct", permissionId: id }));
-  const viaGroups: AccessSource[] = forService
-    .filter(({ subject }) => subject.type === "group" && groupIds.includes(subject.id))
-    .map(({ id, subject }) => ({ kind: "group", permissionId: id, groupId: subject.id }));
-
-  // Прямые источники идут первыми, групповые следуют в порядке разрешений.
-  const sources = [...direct, ...viaGroups];
-
-  return { granted: sources.length > 0, sources };
+  const groups = forService.filter(
+    ({ subject }) => subject.type === "group" && groupIds.includes(subject.id),
+  );
+  const sources: AccessSource[] = [];
+  const inactiveSources: InactiveAccessSource[] = [];
+  for (const permission of [...direct, ...groups]) {
+    const source: AccessSource =
+      permission.subject.type === "user"
+        ? { kind: "direct", permissionId: permission.id }
+        : { kind: "group", permissionId: permission.id, groupId: permission.subject.id };
+    const state = evaluatePermission(permission, query.at);
+    if (state === "active") sources.push(source);
+    else
+      inactiveSources.push({
+        ...source,
+        ...(permission.startsAt !== undefined ? { startsAt: permission.startsAt } : {}),
+        ...(permission.expiresAt !== undefined ? { expiresAt: permission.expiresAt } : {}),
+        reason: state,
+      });
+  }
+  return {
+    granted: sources.length > 0,
+    sources,
+    ...(inactiveSources.length ? { inactiveSources } : {}),
+  };
 };

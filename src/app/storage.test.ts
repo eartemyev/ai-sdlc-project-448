@@ -53,3 +53,16 @@ describe("хранение конфигурации в браузере", () => 
     expect(loadConfig(storage)).toEqual(seedConfig);
   });
 });
+
+it("загружает четыре варианта границ без преобразования", () => {
+  const config = structuredClone(seedConfig);
+  Object.assign(config.permissions[1], { startsAt: "2026-03-01T09:00" });
+  Object.assign(config.permissions[2], { expiresAt: "2026-03-01T10:00" });
+  Object.assign(config.permissions[3], {
+    startsAt: "2026-03-01T09:00",
+    expiresAt: "2026-03-01T10:00",
+  });
+  const storage = createStorage();
+  saveConfig(storage, config);
+  expect(loadConfig(storage)).toEqual(config);
+});

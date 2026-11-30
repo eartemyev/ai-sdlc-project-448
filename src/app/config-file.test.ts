@@ -127,3 +127,59 @@ describe("проверка файла импорта", () => {
     expect(errorsOf(result)).toHaveLength(2);
   });
 });
+
+describe("границы разрешений до минуты", () => {
+  it.each([
+    "2026-02-30T09:00",
+    "2026-3-01T09:00",
+    "0000-01-01T09:00",
+    "2026-03-01",
+    "2026-03-01T24:00",
+    "2026-03-01T09:60",
+    "2026-03-01T09:00:00",
+    "2026-03-01T09:00Z",
+    "2026-03-01T09:00+03:00",
+    null,
+    "",
+    "2027-02-29T09:00",
+  ])("отклоняет неверное начало %s с позицией записи", (startsAt) => {
+    const result = parseWith((file) => {
+      file.permissions[1].startsAt = startsAt;
+    });
+    expect(result.ok).toBe(false);
+    expect(errorsOf(result).join(" ")).toMatch(/permissions\[1\].*startsAt/);
+  });
+});
+
+it("отклоняет окончание раньше начала", () => {
+  const result = parseWith((file) =>
+    Object.assign(file.permissions[0], {
+      startsAt: "2026-03-01T10:00",
+      expiresAt: "2026-03-01T09:00",
+    }),
+  );
+  expect(errorsOf(result).join(" ")).toMatch(/permissions\[0\].*expiresAt.*startsAt/);
+});
+
+it.each([
+  {},
+  { startsAt: "0001-01-01T00:00" },
+  { expiresAt: "0099-12-31T23:59" },
+  { startsAt: "2028-02-29T09:00", expiresAt: "2028-02-29T09:00" },
+  { startsAt: "0001-01-01T00:00", expiresAt: "9999-12-31T23:59" },
+])("сохраняет допустимые границы %j, игнорируя неизвестные поля", (bounds) => {
+  const expected = structuredClone(seedConfig);
+  Object.assign(expected.permissions[0], bounds);
+  const file = JSON.parse(exportConfig(expected));
+  file.permissions[0].future = "ignored";
+  expect(parseConfigFile(JSON.stringify(file))).toEqual({ ok: true, config: expected });
+});
+
+it("отклоняет пропущенное переводом часов время без автоматического сдвига", () => {
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== "America/Los_Angeles") return;
+  const result = parseWith((file) => {
+    file.permissions[0].startsAt = "2026-03-08T02:30";
+  });
+  expect(result.ok).toBe(false);
+  expect(errorsOf(result).join(" ")).toMatch(/permissions\[0\].*startsAt/);
+});

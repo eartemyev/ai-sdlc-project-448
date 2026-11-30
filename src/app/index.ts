@@ -1,21 +1,36 @@
-import { useState } from "react";
-import { calculateAccess } from "../domain/access";
-import type { AccessResult } from "../domain/access";
-import type { Config, Subject } from "../domain/model";
+import { useEffect, useState } from "react";
+import { calculateAccess, evaluatePermission } from "../domain/access";
+import type { AccessResult, PermissionState } from "../domain/access";
+import type { Config, Subject, PermissionBounds } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission } from "./permissions";
+import { addPermission, removePermission, editPermission } from "./permissions";
+import { localMinute, parseLocalMinute } from "./local-time";
 import { loadConfig, saveConfig } from "./storage";
 
-export type { AccessResult, AccessSource } from "../domain/access";
-export type { Config, Group, Permission, Service, Subject, User } from "../domain/model";
+export type { AccessResult, AccessSource, PermissionState } from "../domain/access";
+export type {
+  Config,
+  Group,
+  Permission,
+  PermissionBounds,
+  Service,
+  Subject,
+  User,
+} from "../domain/model";
 
-export type GrantResult = "granted" | "exists";
+export type GrantResult = "granted" | "exists" | { error: string };
+export type EditResult = "updated" | "exists" | { error: string };
 export type ImportResult = { ok: true } | { ok: false; errors: string[] };
 
 export type Simulator = {
   config: Config;
-  checkAccess: (userId: string, serviceId: string) => AccessResult;
-  grantPermission: (subject: Subject, serviceId: string) => GrantResult;
+  evaluationTime: string;
+  setEvaluationTime: (value: string) => void;
+  evaluationError: string | null;
+  permissionState: (permissionId: string) => PermissionState;
+  checkAccess: (userId: string, serviceId: string) => AccessResult | null;
+  grantPermission: (subject: Subject, serviceId: string, bounds?: PermissionBounds) => GrantResult;
+  updatePermission: (permissionId: string, bounds: PermissionBounds) => EditResult;
   revokePermission: (permissionId: string) => void;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
@@ -28,6 +43,33 @@ export type Simulator = {
 export const useSimulator = (): Simulator => {
   const [config, setConfig] = useState<Config>(() => loadConfig(window.localStorage));
 
+  const [evaluationTime, setEvaluationTime] = useState(() => localMinute(new Date()));
+  const evaluationAt = parseLocalMinute(evaluationTime);
+  const evaluationError = evaluationAt
+    ? null
+    : "Укажите существующие локальные дату и время до минуты";
+  const [currentTime, setCurrentTime] = useState(() => new Date());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      clearTimeout(timer);
+      const now = new Date();
+      setCurrentTime(now);
+      timer = setTimeout(refresh, 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()));
+    };
+    const visible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, []);
+
   const replace = (next: Config): void => {
     setConfig(next);
     saveConfig(window.localStorage, next);
@@ -35,15 +77,39 @@ export const useSimulator = (): Simulator => {
 
   return {
     config,
+    evaluationTime,
+    setEvaluationTime,
+    evaluationError,
+    permissionState: (permissionId) =>
+      evaluatePermission(
+        config.permissions.find(({ id }) => id === permissionId) ?? {},
+        currentTime,
+      ),
     checkAccess: (userId, serviceId) =>
-      calculateAccess(config, { userId, serviceId, at: new Date() }),
-    grantPermission: (subject, serviceId) => {
-      const next = addPermission(config, subject, serviceId);
+      evaluationAt ? calculateAccess(config, { userId, serviceId, at: evaluationAt }) : null,
+    grantPermission: (subject, serviceId, bounds) => {
+      let next: Config;
+      try {
+        next = addPermission(config, subject, serviceId, bounds);
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
       if (next === config) {
         return "exists";
       }
       replace(next);
       return "granted";
+    },
+    updatePermission: (permissionId, bounds) => {
+      let next: Config;
+      try {
+        next = editPermission(config, permissionId, bounds);
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
+      if (next === config) return "exists";
+      replace(next);
+      return "updated";
     },
     revokePermission: (permissionId) => replace(removePermission(config, permissionId)),
     exportJson: () => exportConfig(config),
