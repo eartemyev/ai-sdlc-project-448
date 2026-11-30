@@ -19,6 +19,7 @@ export const App = () => {
     checkAccess,
     grantPermission,
     revokePermission,
+    removePermission,
     updatePermission,
     permissionState,
     exportJson,
@@ -135,7 +136,15 @@ export const App = () => {
                     {source.kind === "direct"
                       ? ` сотрудника «${config.users.find(({ id }) => id === userId)?.name ?? userId}»`
                       : ""}
-                    : {source.reason === "not-started" ? "ещё не действует" : "срок истёк"};{" "}
+                    :{" "}
+                    {
+                      {
+                        "not-started": "ещё не действует",
+                        expired: "срок истёк",
+                        revoked: "отозвано",
+                      }[source.reason]
+                    }
+                    ; {source.revokedAt && `Отозвано с ${source.revokedAt}; `}
                     {source.startsAt ?? "Без ограничения начала"} —{" "}
                     {source.expiresAt ?? "Без ограничения окончания"}
                   </List.Item>
@@ -149,6 +158,7 @@ export const App = () => {
           config={config}
           onGrant={grantPermission}
           onRevoke={revokePermission}
+          onRemove={removePermission}
           onEdit={updatePermission}
           permissionState={permissionState}
         />

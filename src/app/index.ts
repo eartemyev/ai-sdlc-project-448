@@ -3,7 +3,7 @@ import { calculateAccess, evaluatePermission } from "../domain/access";
 import type { AccessResult, PermissionState } from "../domain/access";
 import type { Config, Subject, PermissionBounds } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission, editPermission } from "./permissions";
+import { addPermission, removePermission, editPermission, revokePermission } from "./permissions";
 import { localMinute, parseLocalMinute } from "./local-time";
 import { loadConfig, saveConfig } from "./storage";
 
@@ -20,6 +20,7 @@ export type {
 
 export type GrantResult = "granted" | "exists" | { error: string };
 export type EditResult = "updated" | "exists" | { error: string };
+export type RevokeResult = "revoked" | { error: string };
 export type ImportResult = { ok: true } | { ok: false; errors: string[] };
 
 export type Simulator = {
@@ -31,7 +32,8 @@ export type Simulator = {
   checkAccess: (userId: string, serviceId: string) => AccessResult | null;
   grantPermission: (subject: Subject, serviceId: string, bounds?: PermissionBounds) => GrantResult;
   updatePermission: (permissionId: string, bounds: PermissionBounds) => EditResult;
-  revokePermission: (permissionId: string) => void;
+  removePermission: (permissionId: string) => void;
+  revokePermission: (permissionId: string, revokedAt?: string) => RevokeResult;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
   /** Проверяет файл целиком. При ошибке конфигурация не меняется, при успехе заменяется и сохраняется. */
@@ -111,7 +113,17 @@ export const useSimulator = (): Simulator => {
       replace(next);
       return "updated";
     },
-    revokePermission: (permissionId) => replace(removePermission(config, permissionId)),
+    removePermission: (permissionId) => replace(removePermission(config, permissionId)),
+    revokePermission: (permissionId, revokedAt = "") => {
+      let next: Config;
+      try {
+        next = revokePermission(config, permissionId, revokedAt || evaluationTime);
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
+      replace(next);
+      return "revoked";
+    },
     exportJson: () => exportConfig(config),
     importJson: (text) => {
       const result = parseConfigFile(text);

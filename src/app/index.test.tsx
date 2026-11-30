@@ -69,7 +69,7 @@ it("редактирует только сроки выбранного ID, оч
   });
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
   act(() => {
-    result.current.revokePermission("p1");
+    result.current.removePermission("p1");
   });
   act(() => {
     expect(result.current.updatePermission(id, {})).toBe("updated");
@@ -184,4 +184,65 @@ it("отклоняет пропущенное время и принимает �
     result.current.setEvaluationTime("2026-11-01T01:30");
   });
   expect(result.current.checkAccess("anna", "mail")?.granted).toBe(true);
+});
+
+it("отклоняет неверные операции отзыва без изменения конфигурации и хранилища", () => {
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.grantPermission(subject, "mail", bounds);
+  });
+  const id = result.current.config.permissions.at(-1)!.id;
+  const unchanged = (operation: () => unknown, message: RegExp) => {
+    const before = result.current.config;
+    const saved = localStorage.getItem(STORAGE_KEY);
+    act(() => {
+      expect(operation()).toEqual({ error: expect.stringMatching(message) });
+    });
+    expect(result.current.config).toBe(before);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  };
+  unchanged(() => result.current.revokePermission("missing", "2026-03-01T09:30"), /не найдено/);
+  unchanged(() => result.current.revokePermission("p1", "2026-03-01T09:30"), /Постоянное/);
+  for (const value of ["2026-02-30T09:00", "2026-03-01T09:30:01", "2026-03-01T09:30Z"]) {
+    unchanged(() => result.current.revokePermission(id, value), /revokedAt/);
+  }
+  act(() => {
+    result.current.setEvaluationTime("");
+  });
+  unchanged(() => result.current.revokePermission(id), /revokedAt/);
+  act(() => {
+    expect(result.current.revokePermission(id, "2026-03-01T09:30")).toBe("revoked");
+  });
+  unchanged(() => result.current.revokePermission(id, "2026-03-01T09:45"), /уже отозвано/);
+  expect(result.current.config.permissions.at(-1)?.revokedAt).toBe("2026-03-01T09:30");
+});
+
+it("редактирование срока сохраняет отзыв, очистка обеих границ отклоняется", () => {
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.grantPermission(subject, "mail", bounds);
+  });
+  const id = result.current.config.permissions.at(-1)!.id;
+  act(() => {
+    result.current.revokePermission(id, "2026-03-01T09:30");
+  });
+  act(() => {
+    expect(result.current.updatePermission(id, { expiresAt: "2026-03-02T10:00" })).toBe("updated");
+  });
+  expect(result.current.config.permissions.at(-1)).toEqual({
+    id,
+    subject,
+    serviceId: "mail",
+    expiresAt: "2026-03-02T10:00",
+    revokedAt: "2026-03-01T09:30",
+  });
+  const before = result.current.config;
+  const saved = localStorage.getItem(STORAGE_KEY);
+  act(() => {
+    expect(result.current.updatePermission(id, {})).toEqual({
+      error: expect.stringMatching(/отозванное.*постоянным/),
+    });
+  });
+  expect(result.current.config).toBe(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 });

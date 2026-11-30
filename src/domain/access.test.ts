@@ -357,3 +357,52 @@ it("сохраняет порядок p2, p1, p4, p3 и отдельные ра�
     ],
   });
 });
+
+it.each([
+  ["2026-03-01T09:30", "2026-03-01T09:29:59", null],
+  ["2026-03-01T09:30", "2026-03-01T09:30:00", "revoked"],
+  ["2026-03-01T09:30", "2026-03-01T09:30:59", "revoked"],
+  ["2026-03-01T10:00", "2026-03-01T10:00:00", "revoked"],
+  ["2026-03-01T08:00", "2026-03-01T07:59:00", "not-started"],
+  ["2026-03-01T08:00", "2026-03-01T08:00:00", "revoked"],
+  ["2026-03-01T08:00", "2026-03-01T09:00:00", "revoked"],
+  ["2026-03-01T11:00", "2026-03-01T10:00:59", null],
+  ["2026-03-01T11:00", "2026-03-01T10:01:00", "expired"],
+  ["2026-03-01T11:00", "2026-03-01T11:00:00", "revoked"],
+  ["2026-03-01T09:30", "2026-03-02T12:00:00", "revoked"],
+] as const)(
+  "отзыв %s при запросе %s даёт причину %s и не меняет входы",
+  (revokedAt, moment, reason) => {
+    const permission = {
+      id: "p6",
+      subject: { type: "user" as const, id: "boris" },
+      serviceId: "ledger",
+      startsAt: "2026-03-01T09:00",
+      expiresAt: "2026-03-01T10:00",
+      revokedAt,
+    };
+    const input = { ...config, permissions: [permission] };
+    const query = { userId: "boris", serviceId: "ledger", at: new Date(moment) };
+    const before = structuredClone({ input, query });
+    const expected =
+      reason === null
+        ? { granted: true, sources: [{ kind: "direct", permissionId: "p6" }] }
+        : {
+            granted: false,
+            sources: [],
+            inactiveSources: [
+              {
+                kind: "direct",
+                permissionId: "p6",
+                startsAt: "2026-03-01T09:00",
+                expiresAt: "2026-03-01T10:00",
+                revokedAt,
+                reason,
+              },
+            ],
+          };
+    expect(calculateAccess(input, query)).toEqual(expected);
+    expect(calculateAccess(input, query)).toEqual(expected);
+    expect({ input, query }).toEqual(before);
+  },
+);

@@ -1,4 +1,4 @@
-import { validateBounds } from "./local-time";
+import { validateRevocation, validateBounds } from "./local-time";
 import type { Config, Subject, Permission } from "../domain/model";
 
 const sameSubject = (left: Subject, right: Subject): boolean =>
@@ -57,6 +57,8 @@ export const editPermission = (
   if (errors.length) throw new Error(errors.join("; "));
   const selected = config.permissions.find(({ id }) => id === permissionId);
   if (!selected) throw new Error("Разрешение не найдено");
+  if (selected.revokedAt !== undefined && !bounds.startsAt && !bounds.expiresAt)
+    throw new Error("Нельзя сделать отозванное разрешение постоянным");
   const duplicate = config.permissions.some(
     (permission) =>
       permission.id !== permissionId &&
@@ -74,9 +76,31 @@ export const editPermission = (
             id: permission.id,
             subject: permission.subject,
             serviceId: permission.serviceId,
+            ...(permission.revokedAt !== undefined ? { revokedAt: permission.revokedAt } : {}),
             ...bounds,
           }
         : permission,
+    ),
+  };
+};
+
+/** Сохраняет исходный срок и прекращает действие только выбранного источника. */
+export const revokePermission = (
+  config: Config,
+  permissionId: string,
+  revokedAt: string,
+): Config => {
+  const selected = config.permissions.find(({ id }) => id === permissionId);
+  if (!selected) throw new Error("Разрешение не найдено");
+  if (!selected.startsAt && !selected.expiresAt)
+    throw new Error("Постоянное разрешение нельзя отозвать досрочно");
+  if (selected.revokedAt !== undefined) throw new Error("Разрешение уже отозвано");
+  const errors = validateRevocation({ ...selected, revokedAt });
+  if (errors.length) throw new Error(errors.join("; "));
+  return {
+    ...config,
+    permissions: config.permissions.map((permission) =>
+      permission.id === permissionId ? { ...permission, revokedAt } : permission,
     ),
   };
 };

@@ -8,6 +8,7 @@ import type {
   PermissionBounds,
   EditResult,
   PermissionState,
+  RevokeResult,
 } from "../app";
 
 type Props = {
@@ -15,7 +16,8 @@ type Props = {
   onGrant: (subject: Subject, serviceId: string, bounds?: PermissionBounds) => GrantResult;
   onEdit: (permissionId: string, bounds: PermissionBounds) => EditResult;
   permissionState: (permissionId: string) => PermissionState;
-  onRevoke: (permissionId: string) => void;
+  onRemove: (permissionId: string) => void;
+  onRevoke: (permissionId: string, revokedAt: string) => RevokeResult;
 };
 
 const subjectName = (subject: Subject, config: Config): string => {
@@ -36,12 +38,20 @@ const toSubject = (value: string): Subject | null => {
   return (type === "user" || type === "group") && id ? { type, id } : null;
 };
 
-export const PermissionsPanel = ({ config, onGrant, onEdit, permissionState, onRevoke }: Props) => {
+export const PermissionsPanel = ({
+  config,
+  onGrant,
+  onEdit,
+  permissionState,
+  onRevoke,
+  onRemove,
+}: Props) => {
   const [editingId, setEditingId] = useState("");
   const [subjectValue, setSubjectValue] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [startsAt, setStartsAt] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
+  const [revokedAt, setRevokedAt] = useState("");
   const [message, setMessage] = useState("");
 
   const subject = toSubject(subjectValue);
@@ -72,6 +82,14 @@ export const PermissionsPanel = ({ config, onGrant, onEdit, permissionState, onR
         <Title order={2} size="h3">
           Разрешения
         </Title>
+        <TextInput
+          label="Момент досрочного отзыва (пусто — момент проверки)"
+          type="datetime-local"
+          step={60}
+          data-testid="permission-revoked-at"
+          value={revokedAt}
+          onChange={(event) => setRevokedAt(event.currentTarget.value)}
+        />
         {config.permissions.map((permission) => (
           <Group
             key={permission.id}
@@ -86,11 +104,15 @@ export const PermissionsPanel = ({ config, onGrant, onEdit, permissionState, onR
               </Text>
               <Text size="sm">
                 {
-                  { active: "действует", "not-started": "ещё не действует", expired: "срок истёк" }[
-                    permissionState(permission.id)
-                  ]
+                  {
+                    active: "действует",
+                    "not-started": "ещё не действует",
+                    expired: "срок истёк",
+                    revoked: "отозвано",
+                  }[permissionState(permission.id)]
                 }
               </Text>
+              {permission.revokedAt && <Text size="sm">Отозвано с {permission.revokedAt}</Text>}
             </Stack>
             <Button
               variant="default"
@@ -107,16 +129,29 @@ export const PermissionsPanel = ({ config, onGrant, onEdit, permissionState, onR
             >
               Изменить срок
             </Button>
+            {(permission.startsAt || permission.expiresAt) && !permission.revokedAt && (
+              <Button
+                variant="default"
+                size="xs"
+                data-testid={`permission-revoke-${permission.id}`}
+                onClick={() => {
+                  const result = onRevoke(permission.id, revokedAt);
+                  setMessage(typeof result === "object" ? result.error : "Разрешение отозвано");
+                }}
+              >
+                Отозвать
+              </Button>
+            )}
             <Button
               variant="default"
               size="xs"
               data-testid={`permission-remove-${permission.id}`}
               onClick={() => {
-                onRevoke(permission.id);
+                onRemove(permission.id);
                 if (editingId === permission.id) setEditingId("");
               }}
             >
-              Отозвать
+              Удалить
             </Button>
           </Group>
         ))}

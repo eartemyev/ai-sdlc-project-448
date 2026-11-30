@@ -5,13 +5,14 @@ export const localMinute = (date: Date): string => {
   return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 
-export type PermissionState = "active" | "not-started" | "expired";
+export type PermissionState = "active" | "not-started" | "expired" | "revoked";
 
 export const evaluatePermission = (
-  permission: Pick<Permission, "startsAt" | "expiresAt">,
+  permission: Pick<Permission, "startsAt" | "expiresAt" | "revokedAt">,
   at: Date,
 ): PermissionState => {
   const minute = localMinute(at);
+  if (permission.revokedAt && minute >= permission.revokedAt) return "revoked";
   if (permission.startsAt && minute < permission.startsAt) return "not-started";
   if (permission.expiresAt && minute > permission.expiresAt) return "expired";
   return "active";
@@ -31,7 +32,8 @@ export type AccessSource =
 export type InactiveAccessSource = AccessSource & {
   startsAt?: string;
   expiresAt?: string;
-  reason: "not-started" | "expired";
+  revokedAt?: string;
+  reason: "not-started" | "expired" | "revoked";
 };
 export type AccessResult = {
   granted: boolean;
@@ -62,6 +64,7 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
         ...source,
         ...(permission.startsAt !== undefined ? { startsAt: permission.startsAt } : {}),
         ...(permission.expiresAt !== undefined ? { expiresAt: permission.expiresAt } : {}),
+        ...(permission.revokedAt !== undefined ? { revokedAt: permission.revokedAt } : {}),
         reason: state,
       });
   }

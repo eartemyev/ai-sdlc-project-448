@@ -39,3 +39,17 @@ export const validateBounds = (bounds: { startsAt?: unknown; expiresAt?: unknown
   }
   return errors;
 };
+
+/** Отзыв имеет собственную исключённую границу и не ограничен исходным интервалом. */
+export const validateRevocation = (permission: {
+  startsAt?: unknown;
+  expiresAt?: unknown;
+  revokedAt?: unknown;
+}): string[] => {
+  if (permission.revokedAt === undefined) return [];
+  if (!parseLocalMinute(permission.revokedAt))
+    return ["поле revokedAt: требуется существующее локальное время YYYY-MM-DDTHH:mm"];
+  if (permission.startsAt === undefined && permission.expiresAt === undefined)
+    return ["поле revokedAt допустимо только у временного разрешения"];
+  return [];
+};

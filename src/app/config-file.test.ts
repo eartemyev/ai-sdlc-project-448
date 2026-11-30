@@ -183,3 +183,79 @@ it("отклоняет пропущенное переводом часов вр
   expect(result.ok).toBe(false);
   expect(errorsOf(result).join(" ")).toMatch(/permissions\[0\].*startsAt/);
 });
+
+it.each([
+  { startsAt: "2026-03-01T09:00", revokedAt: "2026-02-28T09:00" },
+  { expiresAt: "2026-03-01T10:00", revokedAt: "2026-03-02T09:00" },
+  { startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T10:00", revokedAt: "2026-03-01T09:30" },
+])("сохраняет известный отзыв %j буквально в формате версии 1", (metadata) => {
+  const expected = structuredClone(seedConfig);
+  Object.assign(expected.permissions[0], metadata);
+  const file = JSON.parse(exportConfig(expected));
+  expect(file.version).toBe(1);
+  file.permissions[0].unknownRevocation = "ignored";
+  expect(parseConfigFile(JSON.stringify(file))).toEqual({ ok: true, config: expected });
+});
+
+it.each([
+  "2026-02-30T09:00",
+  "2026-3-01T09:00",
+  "0000-01-01T09:00",
+  "2026-03-01",
+  "2026-03-01T24:00",
+  "2026-03-01T09:60",
+  "2026-03-01T09:00:00",
+  "2026-03-01T09:00Z",
+  "2026-03-01T09:00+03:00",
+  "2027-02-29T09:00",
+  null,
+  "",
+  42,
+  false,
+  {},
+  [],
+])("неверный revokedAt %j отклоняет весь файл с позицией записи", (revokedAt) => {
+  const result = parseWith((file) => {
+    Object.assign(file.permissions[1], { startsAt: "2026-03-01T09:00", revokedAt });
+  });
+  expect(result).toEqual({
+    ok: false,
+    errors: [expect.stringMatching(/permissions\[1\].*revokedAt/)],
+  });
+});
+
+it("отзыв постоянной записи отклоняет весь файл с именем поля", () => {
+  const result = parseWith((file) => {
+    file.permissions[1].revokedAt = "2026-03-01T09:00";
+  });
+  expect(result).toEqual({
+    ok: false,
+    errors: [expect.stringMatching(/permissions\[1\].*revokedAt/)],
+  });
+});
+
+it.each([
+  "0001-01-01T00:00",
+  "0099-12-31T23:59",
+  "2028-02-29T09:00",
+  "9999-12-31T23:59",
+  "2026-11-01T01:30",
+])("сохраняет крайние даты и существующую локальную минуту отзыва %s буквально", (revokedAt) => {
+  const expected = structuredClone(seedConfig);
+  Object.assign(expected.permissions[0], { startsAt: "2026-03-01T09:00", revokedAt });
+  expect(parseConfigFile(exportConfig(expected))).toEqual({ ok: true, config: expected });
+});
+
+it("отклоняет пропущенную локальную минуту revokedAt без сдвига", () => {
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== "America/Los_Angeles") return;
+  const result = parseWith((file) => {
+    Object.assign(file.permissions[0], {
+      startsAt: "2026-03-01T09:00",
+      revokedAt: "2026-03-08T02:30",
+    });
+  });
+  expect(result).toEqual({
+    ok: false,
+    errors: [expect.stringMatching(/permissions\[0\].*revokedAt/)],
+  });
+});
