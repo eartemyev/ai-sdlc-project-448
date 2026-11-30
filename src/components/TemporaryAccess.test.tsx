@@ -1,4 +1,4 @@
-﻿import { MantineProvider } from "@mantine/core";
+import { MantineProvider } from "@mantine/core";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
@@ -75,23 +75,23 @@ it("называет временную группу и отдельно объ�
   time("2026-03-01T09:30");
   expect(screen.getByTestId("access-sources")).toHaveTextContent("Группа «Северная»");
   for (const [moment, reason] of [
-    ["2026-03-01T08:59", "ещё не действует"],
-    ["2026-03-01T10:01", "срок истёк"],
+    ["2026-03-01T08:59", "ещё не началось"],
+    ["2026-03-01T10:01", "истекло"],
   ]) {
     time(moment);
     expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
     expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
-    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Группа «Северная»");
-    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent(reason);
-    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent(bounds.startsAt);
-    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent(bounds.expiresAt);
+    expect(screen.getByTestId("access-explanation")).toHaveTextContent("Группа «Северная»");
+    expect(screen.getByTestId("access-explanation")).toHaveTextContent(reason);
+    expect(screen.getByTestId("access-explanation")).toHaveTextContent(bounds.startsAt);
+    expect(screen.getByTestId("access-explanation")).toHaveTextContent(bounds.expiresAt);
     expect(screen.getByLabelText("Группа")).toHaveValue("other");
     expect(screen.getByTestId("user-select")).toHaveValue("one");
     expect(screen.getByTestId("service-select")).toHaveValue("service");
   }
 });
 
-it("показывает отдельный элемент каждого действующего прямого разрешения", () => {
+it("сохраняет строки постоянного и временного разрешений после истечения временного", () => {
   const permanent = {
     id: "permanent",
     subject: { type: "user" as const, id: "one" },
@@ -100,12 +100,45 @@ it("показывает отдельный элемент каждого дей
   load({ ...config, permissions: [permanent, config.permissions[0]] });
   pick();
   time("2026-03-01T09:30");
+  expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
   expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(2);
+  const explanation = screen.getByTestId("access-explanation");
+  expect(within(explanation).getAllByTestId(/^explanation-item-/)).toHaveLength(2);
+  expect(within(explanation).getByTestId("explanation-item-permanent")).toHaveAttribute(
+    "data-status",
+    "active",
+  );
+  expect(within(explanation).getByTestId("explanation-item-permanent")).toHaveTextContent(
+    "действует",
+  );
+  expect(within(explanation).getByTestId("explanation-item-temporary")).toHaveAttribute(
+    "data-status",
+    "active",
+  );
+  expect(within(explanation).getByTestId("explanation-item-temporary")).toHaveTextContent(
+    "действует",
+  );
   time("2026-03-01T10:01");
   expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
   expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(1);
-  expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("срок истёк");
-  expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Сотрудник");
+  expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+  const updatedExplanation = screen.getByTestId("access-explanation");
+  expect(within(updatedExplanation).getAllByTestId(/^explanation-item-/)).toHaveLength(2);
+  expect(within(updatedExplanation).getByTestId("explanation-item-permanent")).toHaveAttribute(
+    "data-status",
+    "active",
+  );
+  expect(within(updatedExplanation).getByTestId("explanation-item-permanent")).toHaveTextContent(
+    "действует",
+  );
+  expect(within(updatedExplanation).getByTestId("explanation-item-temporary")).toHaveAttribute(
+    "data-status",
+    "expired",
+  );
+  expect(within(updatedExplanation).getByTestId("explanation-item-temporary")).toHaveTextContent(
+    "истекло",
+  );
+  expect(updatedExplanation).toHaveTextContent("Сотрудник");
 });
 
 it("текущая минута меняет список, оставляя выбранный момент и расчёт прежними", () => {
@@ -149,6 +182,14 @@ it("принимает старый файл через import-input и сохр
   for (const value of ["2020-01-01T00:00", "2040-01-01T00:00"]) {
     time(value);
     expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
+    const explanation = screen.getByTestId("access-explanation");
+    const rows = within(explanation).getAllByTestId(/^explanation-item-/);
+    expect(rows.map((row) => row.getAttribute("data-status"))).toEqual(["active", "active"]);
+    expect(explanation).not.toHaveTextContent(/Начало|Окончание|Отзыв с|\d{4}-\d{2}-\d{2}/);
+    expect(screen.getByTestId("explanation-item-old-direct")).toHaveTextContent(
+      "Прямое разрешение",
+    );
+    expect(screen.getByTestId("explanation-item-old-group")).toHaveTextContent("Группа «Северная»");
     const sources = screen.getByTestId("access-sources");
     expect(within(sources).getAllByRole("listitem")).toHaveLength(2);
     expect(sources).toHaveTextContent("Прямое разрешение");
@@ -295,8 +336,8 @@ it("сохраняет p6 и исходный срок после явного �
     );
     expect(!!screen.queryByTestId("access-sources")).toBe(granted);
   }
-  expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("отозвано");
-  expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("2026-03-06T09:00");
+  expect(screen.getByTestId("access-explanation")).toHaveTextContent("отозвано");
+  expect(screen.getByTestId("access-explanation")).toHaveTextContent("2026-03-06T09:00");
 });
 
 it.each(["permanent", "temporary", "revoked"])(
@@ -431,13 +472,25 @@ it.each(["direct-group", "two-direct", "group"])(
           ? ["Прямое разрешение", "Прямое разрешение"]
           : ["Прямое разрешение", "Группа «Северная»"];
     expect(names()).toEqual(beforeNames);
+    expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "active");
     fireEvent.change(screen.getByTestId("permission-revoked-at"), {
       target: { value: "2026-03-01T09:30" },
     });
     fireEvent.click(screen.getByTestId("permission-revoke-p6"));
     expect(names()).toEqual(beforeNames);
+    expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "active");
     for (const moment of ["2026-03-01T09:30", "2026-03-01T09:31"]) {
       time(moment);
+      expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "revoked");
+      expect(
+        screen
+          .queryAllByTestId("explanation-item-neighbor")
+          .map((row) => row.getAttribute("data-status")),
+      ).toEqual(variant === "group" ? [] : ["active"]);
+      const activeRows = screen
+        .getAllByTestId(/^explanation-item-/)
+        .filter((row) => row.getAttribute("data-status") === "active");
+      expect(activeRows).toHaveLength(names().length);
       expect(names()).toEqual(
         variant === "group"
           ? []
@@ -672,4 +725,102 @@ it("импорт временного файла без revokedAt сохраня
     expect(!!screen.queryByTestId("access-sources")).toBe(granted);
   }
   expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ version: 1, ...config });
+});
+
+it("меняет статус и русский текст строки на границах интервала без отзыва", () => {
+  load({ ...config, permissions: [{ ...config.permissions[0], id: "p6" }] });
+  pick();
+  for (const [minute, status, text, granted] of [
+    ["08:59", "pending", "ещё не началось", false],
+    ["09:00", "active", "действует", true],
+    ["10:00", "active", "действует", true],
+    ["10:01", "expired", "истекло", false],
+  ] as const) {
+    time(`2026-03-01T${minute}`);
+    const explanation = screen.getByTestId("access-explanation");
+    expect(within(explanation).getAllByTestId(/^explanation-item-/)).toHaveLength(1);
+    const row = within(explanation).getByTestId("explanation-item-p6");
+    expect(row).toHaveAttribute("data-status", status);
+    expect(row).toHaveTextContent(text);
+    expect(screen.getByTestId("access-result")).toHaveTextContent(
+      granted ? /^Доступ есть$/ : /^Доступа нет$/,
+    );
+    const sources = screen.queryByTestId("access-sources");
+    expect(!!sources).toBe(granted);
+    expect(
+      sources
+        ? within(sources)
+            .getAllByRole("listitem")
+            .map((item) => item.textContent)
+        : [],
+    ).toEqual(granted ? ["Прямое разрешение"] : []);
+  }
+});
+
+it("синхронно объясняет границы и отзыв прямого и группового источников", () => {
+  const selected = { ...config.permissions[0], revokedAt: "2026-03-01T09:30" };
+  const group = { ...selected, id: "group", subject: { type: "group" as const, id: "north" } };
+  load({ ...config, permissions: [selected, group] });
+  fireEvent.change(screen.getByLabelText("Группа"), { target: { value: "other" } });
+  pick();
+  for (const [minute, status, count] of [
+    ["08:59", "pending", 0],
+    ["09:00", "active", 2],
+    ["09:29", "active", 2],
+    ["09:30", "revoked", 0],
+    ["10:01", "revoked", 0],
+  ] as const) {
+    time("2026-03-01T" + minute);
+    const rows = within(screen.getByTestId("access-explanation")).getAllByTestId(
+      /^explanation-item-/,
+    );
+    expect(rows.map((row) => row.getAttribute("data-status"))).toEqual([status, status]);
+    expect(rows.filter((row) => row.getAttribute("data-status") === "active")).toHaveLength(count);
+    expect(
+      screen.queryByTestId("access-sources")
+        ? within(screen.getByTestId("access-sources")).getAllByRole("listitem").length
+        : 0,
+    ).toBe(count);
+    expect(screen.getByTestId("access-result")).toHaveTextContent(
+      count ? /^Доступ есть$/ : /^Доступа нет$/,
+    );
+    expect(screen.getByLabelText("Группа")).toHaveValue("other");
+    expect(screen.getByTestId("user-select")).toHaveValue("one");
+    expect(screen.getByTestId("service-select")).toHaveValue("service");
+  }
+});
+
+it("показывает заданные даты действующей записи и будущий отзыв без выдуманных границ", () => {
+  load({
+    ...config,
+    permissions: [
+      { ...config.permissions[0], revokedAt: "2026-03-01T09:45" },
+      {
+        id: "end-only",
+        subject: { type: "group", id: "north" },
+        serviceId: "service",
+        expiresAt: "2026-03-01T10:00",
+      },
+      { id: "permanent", subject: { type: "user", id: "one" }, serviceId: "service" },
+    ],
+  });
+  pick();
+  time("2026-03-01T09:30");
+  const row = screen.getByTestId("explanation-item-temporary");
+  expect(row).toHaveAttribute("data-status", "active");
+  expect(row).toHaveTextContent("Начало 2026-03-01T09:00");
+  expect(row).toHaveTextContent("Окончание 2026-03-01T10:00");
+  expect(row).toHaveTextContent("Отзыв с 2026-03-01T09:45");
+  const end = screen.getByTestId("explanation-item-end-only");
+  expect(end).toHaveTextContent("Окончание 2026-03-01T10:00");
+  expect(end).not.toHaveTextContent(/Начало|Отзыв с/);
+  expect(screen.getByTestId("explanation-item-permanent")).not.toHaveTextContent(
+    /Начало|Окончание|Отзыв с|\d{4}-\d{2}-\d{2}/,
+  );
+  time("");
+  expect(screen.getByTestId("access-explanation")).toHaveTextContent(
+    "Укажите существующие локальные дату и время до минуты",
+  );
+  expect(screen.queryAllByTestId(/^explanation-item-/)).toHaveLength(0);
+  expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
 });

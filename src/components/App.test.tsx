@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
@@ -351,4 +351,74 @@ describe("экран расчёта доступа", () => {
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
     expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
   });
+});
+
+it("показывает объяснение только для полной пары и сообщает об отсутствии разрешений", async () => {
+  loadTeam({ ...teamConfig, permissions: [] });
+  expect(screen.queryByTestId("access-explanation")).not.toBeInTheDocument();
+  await userEvent.setup().selectOptions(screen.getByTestId("user-select"), "one");
+  expect(screen.queryByTestId("access-explanation")).not.toBeInTheDocument();
+  await userEvent.setup().selectOptions(screen.getByTestId("service-select"), "repository");
+  expect(screen.getByTestId("access-explanation")).toHaveTextContent(
+    "Разрешений для этой пары нет",
+  );
+  expect(screen.queryAllByTestId(/^explanation-item-/)).toHaveLength(0);
+  await userEvent.setup().selectOptions(screen.getByTestId("user-select"), "");
+  expect(screen.queryByTestId("access-explanation")).not.toBeInTheDocument();
+});
+
+it("показывает все состояния в порядке прямых и групповых записей без чужих разрешений", async () => {
+  loadTeam({
+    ...teamConfig,
+    permissions: [
+      {
+        id: "p4",
+        subject: { type: "group", id: "other" },
+        serviceId: "repository",
+        expiresAt: "2026-03-01T09:00",
+      },
+      {
+        id: "p2",
+        subject: { type: "user", id: "one" },
+        serviceId: "repository",
+        startsAt: "2026-03-01T08:00",
+        revokedAt: "2026-03-01T09:00",
+      },
+      { id: "p3", subject: { type: "group", id: "other" }, serviceId: "repository" },
+      {
+        id: "p1",
+        subject: { type: "user", id: "one" },
+        serviceId: "repository",
+        startsAt: "2026-03-01T10:00",
+      },
+      { id: "foreign", subject: { type: "user", id: "outsider" }, serviceId: "repository" },
+      { id: "foreign-group", subject: { type: "group", id: "namesake" }, serviceId: "repository" },
+    ],
+  });
+  await userEvent.setup().selectOptions(screen.getByLabelText("Группа"), "north");
+  await pick("one", "repository");
+  fireEvent.change(screen.getByTestId("evaluation-time"), {
+    target: { value: "2026-03-01T09:30" },
+  });
+  const rows = within(screen.getByTestId("access-explanation")).getAllByTestId(
+    /^explanation-item-/,
+  );
+  expect(rows.map((row) => row.getAttribute("data-testid"))).toEqual([
+    "explanation-item-p2",
+    "explanation-item-p1",
+    "explanation-item-p4",
+    "explanation-item-p3",
+  ]);
+  expect(rows.map((row) => row.getAttribute("data-status"))).toEqual([
+    "revoked",
+    "pending",
+    "expired",
+    "active",
+  ]);
+  for (const [index, text] of ["отозвано", "ещё не началось", "истекло", "действует"].entries())
+    expect(rows[index]).toHaveTextContent(text);
+  expect(rows[0]).toHaveTextContent("Прямое разрешение");
+  expect(rows[0]).toHaveTextContent("Отзыв с 2026-03-01T09:00");
+  expect(rows[2]).toHaveTextContent("Группа «Другая»");
+  expect(rows[2]).toHaveTextContent("Окончание 2026-03-01T09:00");
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateAccess } from "./access";
+import { calculateAccess, explainAccess } from "./access";
 import type { Config } from "./model";
 
 const config: Config = {
@@ -406,3 +406,135 @@ it.each([
     expect({ input, query }).toEqual(before);
   },
 );
+
+it("полное объяснение сохраняет смешанный порядок и исключает чужие записи", () => {
+  const input: Config = {
+    ...config,
+    permissions: [
+      {
+        id: "p4",
+        subject: { type: "group", id: "support" },
+        serviceId: "mail",
+        expiresAt: "2026-03-01T09:00",
+      },
+      {
+        id: "p2",
+        subject: { type: "user", id: "anna" },
+        serviceId: "mail",
+        revokedAt: "2026-03-01T09:00",
+      },
+      { id: "p3", subject: { type: "group", id: "support" }, serviceId: "mail" },
+      {
+        id: "p1",
+        subject: { type: "user", id: "anna" },
+        serviceId: "mail",
+        startsAt: "2026-03-01T10:00",
+      },
+      { id: "foreign", subject: { type: "user", id: "boris" }, serviceId: "mail" },
+      { id: "foreign-group", subject: { type: "group", id: "unknown" }, serviceId: "mail" },
+      { id: "foreign-service", subject: { type: "user", id: "anna" }, serviceId: "ledger" },
+    ],
+  };
+  const before = structuredClone(input);
+  const result = explainAccess(input, {
+    userId: "anna",
+    serviceId: "mail",
+    at: new Date("2026-03-01T09:30:59"),
+  });
+  expect(result.explanation).toEqual([
+    { kind: "direct", permissionId: "p2", status: "revoked", revokedAt: "2026-03-01T09:00" },
+    { kind: "direct", permissionId: "p1", status: "pending", startsAt: "2026-03-01T10:00" },
+    {
+      kind: "group",
+      permissionId: "p4",
+      groupId: "support",
+      status: "expired",
+      expiresAt: "2026-03-01T09:00",
+    },
+    { kind: "group", permissionId: "p3", groupId: "support", status: "active" },
+  ]);
+  expect(input).toEqual(before);
+});
+
+it.each([
+  ["08:59:59", "pending"],
+  ["09:00:00", "active"],
+  ["10:00:59", "active"],
+  ["10:01:00", "expired"],
+] as const)("объясняет локальную минуту %s как %s", (minute, status) => {
+  const input = {
+    ...config,
+    permissions: [
+      { ...config.permissions[0], startsAt: "2026-03-01T09:00", expiresAt: "2026-03-01T10:00" },
+    ],
+  };
+  expect(
+    explainAccess(input, {
+      userId: "boris",
+      serviceId: "ledger",
+      at: new Date("2026-03-01T" + minute),
+    }).explanation[0].status,
+  ).toBe(status);
+});
+
+it.each(["user", "group"] as const)(
+  "объясняет приоритет отзыва источника %s и независимый доступ",
+  (type) => {
+    for (const [revokedAt, moment, status] of [
+      ["08:00", "07:59", "pending"],
+      ["08:00", "08:00", "revoked"],
+      ["09:30", "09:29", "active"],
+      ["09:30", "09:30", "revoked"],
+      ["11:00", "10:01", "expired"],
+      ["11:00", "11:00", "revoked"],
+    ] as const) {
+      const input: Config = {
+        ...config,
+        permissions: [
+          {
+            id: "selected",
+            subject: { type, id: type === "user" ? "anna" : "support" },
+            serviceId: "mail",
+            startsAt: "2026-03-01T09:00",
+            expiresAt: "2026-03-01T10:00",
+            revokedAt: "2026-03-01T" + revokedAt,
+          },
+          { id: "independent", subject: { type: "group", id: "accounting" }, serviceId: "mail" },
+        ],
+      };
+      const result = explainAccess(input, {
+        userId: "anna",
+        serviceId: "mail",
+        at: new Date("2026-03-01T" + moment),
+      });
+      expect(result.explanation[0].status).toBe(status);
+      expect(result.granted).toBe(true);
+      expect(result.sources).toEqual(
+        result.explanation
+          .filter((item) => item.status === "active")
+          .map(
+            ({
+              status: _status,
+              startsAt: _start,
+              expiresAt: _end,
+              revokedAt: _revoke,
+              ...source
+            }) => source,
+          ),
+      );
+    }
+  },
+);
+
+it("объясняет пустую пару и бессрочные записи прежнего формата без дат", () => {
+  expect(explainAccess(config, { userId: "vera", serviceId: "mail", at }).explanation).toEqual([]);
+  for (const year of [2020, 2040]) {
+    expect(
+      explainAccess(config, { userId: "boris", serviceId: "ledger", at: new Date(year, 0, 1) }),
+    ).toEqual({
+      granted: true,
+      sources: [{ kind: "direct", permissionId: "p1" }],
+      explanation: [{ kind: "direct", permissionId: "p1", status: "active" }],
+    });
+  }
+});

@@ -41,7 +41,18 @@ export type AccessResult = {
   inactiveSources?: InactiveAccessSource[];
 };
 
-export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
+export type AccessExplanationItem = AccessSource & {
+  status: "active" | "pending" | "expired" | "revoked";
+  startsAt?: string;
+  expiresAt?: string;
+  revokedAt?: string;
+};
+
+export type ExplainedAccessResult = AccessResult & {
+  explanation: AccessExplanationItem[];
+};
+
+export const explainAccess = (config: Config, query: AccessQuery): ExplainedAccessResult => {
   const groupIds = config.users.find(({ id }) => id === query.userId)?.groupIds ?? [];
   const forService = config.permissions.filter(({ serviceId }) => serviceId === query.serviceId);
   const direct = forService.filter(
@@ -50,6 +61,7 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
   const groups = forService.filter(
     ({ subject }) => subject.type === "group" && groupIds.includes(subject.id),
   );
+  const explanation: AccessExplanationItem[] = [];
   const sources: AccessSource[] = [];
   const inactiveSources: InactiveAccessSource[] = [];
   for (const permission of [...direct, ...groups]) {
@@ -58,6 +70,13 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
         ? { kind: "direct", permissionId: permission.id }
         : { kind: "group", permissionId: permission.id, groupId: permission.subject.id };
     const state = evaluatePermission(permission, query.at);
+    explanation.push({
+      ...source,
+      status: state === "not-started" ? "pending" : state,
+      ...(permission.startsAt !== undefined ? { startsAt: permission.startsAt } : {}),
+      ...(permission.expiresAt !== undefined ? { expiresAt: permission.expiresAt } : {}),
+      ...(permission.revokedAt !== undefined ? { revokedAt: permission.revokedAt } : {}),
+    });
     if (state === "active") sources.push(source);
     else
       inactiveSources.push({
@@ -69,8 +88,18 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
       });
   }
   return {
+    explanation,
     granted: sources.length > 0,
     sources,
     ...(inactiveSources.length ? { inactiveSources } : {}),
+  };
+};
+
+export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
+  const result = explainAccess(config, query);
+  return {
+    granted: result.granted,
+    sources: result.sources,
+    ...(result.inactiveSources ? { inactiveSources: result.inactiveSources } : {}),
   };
 };

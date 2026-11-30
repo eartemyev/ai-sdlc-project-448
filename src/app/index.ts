@@ -1,13 +1,19 @@
 import { useEffect, useState } from "react";
-import { calculateAccess, evaluatePermission } from "../domain/access";
-import type { AccessResult, PermissionState } from "../domain/access";
+import { explainAccess, evaluatePermission } from "../domain/access";
+import type { ExplainedAccessResult, PermissionState } from "../domain/access";
 import type { Config, Subject, PermissionBounds } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
 import { addPermission, removePermission, editPermission, revokePermission } from "./permissions";
 import { localMinute, parseLocalMinute } from "./local-time";
 import { loadConfig, saveConfig } from "./storage";
 
-export type { AccessResult, AccessSource, PermissionState } from "../domain/access";
+export type {
+  AccessResult,
+  AccessSource,
+  AccessExplanationItem,
+  ExplainedAccessResult,
+  PermissionState,
+} from "../domain/access";
 export type {
   Config,
   Group,
@@ -29,7 +35,7 @@ export type Simulator = {
   setEvaluationTime: (value: string) => void;
   evaluationError: string | null;
   permissionState: (permissionId: string) => PermissionState;
-  checkAccess: (userId: string, serviceId: string) => AccessResult | null;
+  checkAccess: (userId: string, serviceId: string) => ExplainedAccessResult | null;
   grantPermission: (subject: Subject, serviceId: string, bounds?: PermissionBounds) => GrantResult;
   updatePermission: (permissionId: string, bounds: PermissionBounds) => EditResult;
   removePermission: (permissionId: string) => void;
@@ -88,7 +94,7 @@ export const useSimulator = (): Simulator => {
         currentTime,
       ),
     checkAccess: (userId, serviceId) =>
-      evaluationAt ? calculateAccess(config, { userId, serviceId, at: evaluationAt }) : null,
+      evaluationAt ? explainAccess(config, { userId, serviceId, at: evaluationAt }) : null,
     grantPermission: (subject, serviceId, bounds) => {
       let next: Config;
       try {

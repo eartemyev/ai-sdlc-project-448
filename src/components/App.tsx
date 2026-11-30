@@ -126,30 +126,41 @@ export const App = () => {
               ))}
             </List>
           )}
-          {result?.inactiveSources && (
-            <Stack gap="xs" mt="sm">
-              <Text fw={600}>Недействующие разрешения</Text>
-              <List data-testid="inactive-access-sources">
-                {result.inactiveSources.map((source) => (
-                  <List.Item key={source.permissionId}>
-                    {describeSource(source, config)}
-                    {source.kind === "direct"
-                      ? ` сотрудника «${config.users.find(({ id }) => id === userId)?.name ?? userId}»`
-                      : ""}
-                    :{" "}
-                    {
+          {userId && serviceId && (
+            <Stack data-testid="access-explanation" gap="xs" mt="sm">
+              <Text fw={600}>Объяснение доступа</Text>
+              {evaluationError ? (
+                <Text c="red">{evaluationError}</Text>
+              ) : result?.explanation.length === 0 ? (
+                <Text>Разрешений для этой пары нет</Text>
+              ) : (
+                <List>
+                  {result?.explanation.map((source) => (
+                    <List.Item
+                      key={source.permissionId}
+                      data-testid={`explanation-item-${source.permissionId}`}
+                      data-status={source.status}
+                    >
+                      {describeSource(source, config)}
+                      {source.kind === "direct"
+                        ? ` сотрудника «${config.users.find(({ id }) => id === userId)?.name ?? userId}»`
+                        : ""}
+                      :{" "}
                       {
-                        "not-started": "ещё не действует",
-                        expired: "срок истёк",
-                        revoked: "отозвано",
-                      }[source.reason]
-                    }
-                    ; {source.revokedAt && `Отозвано с ${source.revokedAt}; `}
-                    {source.startsAt ?? "Без ограничения начала"} —{" "}
-                    {source.expiresAt ?? "Без ограничения окончания"}
-                  </List.Item>
-                ))}
-              </List>
+                        {
+                          active: "действует",
+                          pending: "ещё не началось",
+                          expired: "истекло",
+                          revoked: "отозвано",
+                        }[source.status]
+                      }
+                      {source.startsAt !== undefined && `; Начало ${source.startsAt}`}
+                      {source.expiresAt !== undefined && `; Окончание ${source.expiresAt}`}
+                      {source.revokedAt !== undefined && `; Отзыв с ${source.revokedAt}`}
+                    </List.Item>
+                  ))}
+                </List>
+              )}
             </Stack>
           )}
         </Paper>

@@ -246,3 +246,34 @@ it("редактирование срока сохраняет отзыв, оч�
   expect(result.current.config).toBe(before);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 });
+
+it("возвращает объяснение на выбранный момент без изменения конфигурации", () => {
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.grantPermission(subject, "mail", bounds);
+  });
+  const id = result.current.config.permissions.at(-1)!.id;
+  const before = result.current.config;
+  const saved = localStorage.getItem(STORAGE_KEY);
+  for (const [time, status] of [
+    ["08:59", "pending"],
+    ["09:00", "active"],
+    ["10:01", "expired"],
+  ]) {
+    act(() => {
+      result.current.setEvaluationTime("2026-03-01T" + time);
+    });
+    expect(result.current.checkAccess("anna", "mail")?.explanation).toContainEqual({
+      kind: "direct",
+      permissionId: id,
+      status,
+      ...bounds,
+    });
+    expect(result.current.config).toBe(before);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  }
+  act(() => {
+    result.current.setEvaluationTime("");
+  });
+  expect(result.current.checkAccess("anna", "mail")).toBeNull();
+});
