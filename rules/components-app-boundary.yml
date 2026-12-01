@@ -1,0 +1,17 @@
+id: components-app-boundary
+language: Tsx
+severity: error
+message: Access domain types, calculations, and storage through the app layer.
+files:
+  - src/components/**/*.ts
+  - src/components/**/*.tsx
+ignores:
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+rule:
+  kind: import_statement
+  has:
+    field: source
+    kind: string
+    regex: >-
+      ^['"](?:\.\.?/)+(?:domain(?:/[^'"]*)?|app/storage(?:\.[cm]?[jt]sx?)?)['"]$

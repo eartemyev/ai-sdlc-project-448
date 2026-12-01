@@ -1,0 +1,12 @@
+id: domain-no-current-time
+language: TypeScript
+severity: error
+message: Pass the time of evaluation into the domain instead of reading the clock.
+files:
+  - src/domain/**/*.ts
+ignores:
+  - "**/*.test.ts"
+rule:
+  any:
+    - pattern: Date.now()
+    - pattern: new Date()
