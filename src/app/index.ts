@@ -1,9 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { explainAccess, evaluatePermission } from "../domain/access";
 import type { ExplainedAccessResult, PermissionState } from "../domain/access";
 import type { Config, Subject, PermissionBounds } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission, editPermission, revokePermission } from "./permissions";
+import {
+  addPermission,
+  removePermission,
+  editPermission,
+  preserveRevocations,
+  revokePermission,
+} from "./permissions";
 import { localMinute, parseLocalMinute } from "./local-time";
 import { loadConfig, saveConfig } from "./storage";
 
@@ -27,7 +33,9 @@ export type {
 export type GrantResult = "granted" | "exists" | { error: string };
 export type EditResult = "updated" | "exists" | { error: string };
 export type RevokeResult = "revoked" | { error: string };
-export type ImportResult = { ok: true } | { ok: false; errors: string[] };
+export type ImportResult =
+  | { ok: true; preservedRevocations?: true }
+  | { ok: false; errors: string[] };
 
 export type Simulator = {
   config: Config;
@@ -42,7 +50,7 @@ export type Simulator = {
   revokePermission: (permissionId: string, revokedAt?: string) => RevokeResult;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
-  /** Проверяет файл целиком. При ошибке конфигурация не меняется, при успехе заменяется и сохраняется. */
+  /** Проверяет файл целиком, сохраняет отзывы совпадающих разрешений и применяет результат. */
   importJson: (text: string) => ImportResult;
 };
 
@@ -50,6 +58,8 @@ export type Simulator = {
 // обращается к хранилищу браузера. Момент расчёта берётся здесь, модуль расчёта часы не читает.
 export const useSimulator = (): Simulator => {
   const [config, setConfig] = useState<Config>(() => loadConfig(window.localStorage));
+  // Чтение файла асинхронно. На момент импорта пользователь мог отозвать разрешение.
+  const latestConfig = useRef(config);
 
   const [evaluationTime, setEvaluationTime] = useState(() => localMinute(new Date()));
   const evaluationAt = parseLocalMinute(evaluationTime);
@@ -79,6 +89,7 @@ export const useSimulator = (): Simulator => {
   }, []);
 
   const replace = (next: Config): void => {
+    latestConfig.current = next;
     setConfig(next);
     saveConfig(window.localStorage, next);
   };
@@ -98,11 +109,11 @@ export const useSimulator = (): Simulator => {
     grantPermission: (subject, serviceId, bounds) => {
       let next: Config;
       try {
-        next = addPermission(config, subject, serviceId, bounds);
+        next = addPermission(latestConfig.current, subject, serviceId, bounds);
       } catch (error) {
         return { error: (error as Error).message };
       }
-      if (next === config) {
+      if (next === latestConfig.current) {
         return "exists";
       }
       replace(next);
@@ -111,19 +122,20 @@ export const useSimulator = (): Simulator => {
     updatePermission: (permissionId, bounds) => {
       let next: Config;
       try {
-        next = editPermission(config, permissionId, bounds);
+        next = editPermission(latestConfig.current, permissionId, bounds);
       } catch (error) {
         return { error: (error as Error).message };
       }
-      if (next === config) return "exists";
+      if (next === latestConfig.current) return "exists";
       replace(next);
       return "updated";
     },
-    removePermission: (permissionId) => replace(removePermission(config, permissionId)),
+    removePermission: (permissionId) =>
+      replace(removePermission(latestConfig.current, permissionId)),
     revokePermission: (permissionId, revokedAt = "") => {
       let next: Config;
       try {
-        next = revokePermission(config, permissionId, revokedAt || evaluationTime);
+        next = revokePermission(latestConfig.current, permissionId, revokedAt || evaluationTime);
       } catch (error) {
         return { error: (error as Error).message };
       }
@@ -136,8 +148,10 @@ export const useSimulator = (): Simulator => {
       if (!result.ok) {
         return result;
       }
-      replace(result.config);
-      return { ok: true };
+      const merged = preserveRevocations(latestConfig.current, result.config);
+      if (!merged.ok) return merged;
+      replace(merged.config);
+      return merged.preservedRevocations ? { ok: true, preservedRevocations: true } : { ok: true };
     },
   };
 };

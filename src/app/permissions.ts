@@ -104,3 +104,32 @@ export const revokePermission = (
     ),
   };
 };
+
+/** Для той же записи импорт может приблизить отзыв, но не отменить или отложить его. */
+export const preserveRevocations = (current: Config, imported: Config) => {
+  const currentById = new Map(current.permissions.map((permission) => [permission.id, permission]));
+  const errors: string[] = [];
+  let preservedRevocations = false;
+  const permissions = imported.permissions.map((permission, index) => {
+    const previous = currentById.get(permission.id);
+    if (
+      !previous?.revokedAt ||
+      previous.serviceId !== permission.serviceId ||
+      !sameSubject(previous.subject, permission.subject) ||
+      (permission.revokedAt !== undefined && permission.revokedAt <= previous.revokedAt)
+    ) {
+      return permission;
+    }
+    if (!permission.startsAt && !permission.expiresAt) {
+      errors.push(
+        `permissions[${index}]: отозванное разрешение «${permission.id}» нельзя сделать постоянным (revokedAt)`,
+      );
+      return permission;
+    }
+    preservedRevocations = true;
+    return { ...permission, revokedAt: previous.revokedAt };
+  });
+  return errors.length > 0
+    ? { ok: false as const, errors }
+    : { ok: true as const, config: { ...imported, permissions }, preservedRevocations };
+};

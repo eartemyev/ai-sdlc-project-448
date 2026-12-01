@@ -700,6 +700,56 @@ it("отозванная запись переживает экспорт, им�
   expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual(expectedConfig);
 });
 
+it("импорт экспорта, сделанного до отзыва, сохраняет отзыв и возвращает другие правки", async () => {
+  const first = load({
+    ...config,
+    services: [
+      { id: "service", name: "Репозиторий" },
+      { id: "mail", name: "Почта" },
+    ],
+    permissions: [
+      ...config.permissions,
+      { id: "mail", subject: { type: "user", id: "one" }, serviceId: "mail" },
+    ],
+  });
+  pick();
+  time("2026-03-01T09:30");
+  expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
+  const href = screen.getByTestId("export-link").getAttribute("href")!;
+  const exported = decodeURIComponent(href.slice(href.indexOf(",") + 1));
+  fireEvent.click(screen.getByTestId("permission-revoke-temporary"));
+  expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
+  fireEvent.click(screen.getByTestId("permission-remove-mail"));
+  expect(screen.queryByTestId("permission-item-mail")).not.toBeInTheDocument();
+
+  await userEvent
+    .setup()
+    .upload(
+      screen.getByTestId("import-input"),
+      new File([exported], "before-revoke.json", { type: "application/json" }),
+    );
+  await screen.findByTestId("import-status");
+  expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
+  expect(screen.getByTestId("permission-item-mail")).toBeInTheDocument();
+  expect(screen.getByTestId("explanation-item-temporary")).toHaveAttribute(
+    "data-status",
+    "revoked",
+  );
+  expect(screen.getByTestId("permission-item-temporary")).toHaveTextContent(
+    "Отозвано с 2026-03-01T09:30",
+  );
+  expect(screen.getByTestId("import-status")).toHaveTextContent("Сохранены ранее заданные отзывы");
+
+  first.unmount();
+  renderApp();
+  pick();
+  time("2026-03-01T09:29");
+  expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
+  time("2026-03-01T09:30");
+  expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
+  expect(screen.getByTestId("permission-item-mail")).toBeInTheDocument();
+});
+
 it("импорт временного файла без revokedAt сохраняет включённые границы без подстановки отзыва", async () => {
   load({ ...config, permissions: [] });
   pick();

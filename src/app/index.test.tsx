@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { exportConfig } from "./config-file";
 import { useSimulator } from "./index";
 import { STORAGE_KEY } from "./storage";
 
@@ -244,6 +245,92 @@ it("редактирование срока сохраняет отзыв, оч�
     });
   });
   expect(result.current.config).toBe(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+});
+
+it("учитывает отзыв, сделанный пока файл импорта читался", () => {
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.grantPermission(subject, "repository", bounds);
+    result.current.setEvaluationTime("2026-03-01T09:30");
+  });
+  const id = result.current.config.permissions.at(-1)!.id;
+  const file = result.current.exportJson();
+  const finishImport = result.current.importJson;
+  act(() => {
+    expect(result.current.revokePermission(id)).toBe("revoked");
+  });
+  expect(result.current.checkAccess("anna", "repository")?.granted).toBe(false);
+  act(() => {
+    expect(finishImport(file).ok).toBe(true);
+  });
+  expect(result.current.checkAccess("anna", "repository")?.granted).toBe(false);
+});
+
+it.each([
+  ["2026-03-01T09:15", "2026-03-01T09:15"],
+  ["2026-03-01T09:45", "2026-03-01T09:30"],
+])("при импорте отзыва на %s сохраняет более ранний момент %s", (revokedAt, expected) => {
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.grantPermission(subject, "repository", bounds);
+  });
+  const original = result.current.config.permissions.at(-1)!;
+  const incoming = {
+    ...original,
+    expiresAt: "2026-03-01T11:00",
+    revokedAt,
+  };
+  act(() => {
+    result.current.revokePermission(original.id, "2026-03-01T09:30");
+  });
+  const current = result.current.config;
+  const file = exportConfig({
+    ...current,
+    permissions: [
+      ...current.permissions.slice(0, -1),
+      incoming,
+      { ...original, id: "independent" },
+    ],
+  });
+  act(() => {
+    expect(result.current.importJson(file).ok).toBe(true);
+    result.current.setEvaluationTime(expected);
+  });
+  const access = result.current.checkAccess("anna", "repository");
+  expect(access?.sources).toEqual([{ kind: "direct", permissionId: "independent" }]);
+  expect(access?.explanation).toContainEqual({
+    kind: "direct",
+    permissionId: original.id,
+    status: "revoked",
+    startsAt: bounds.startsAt,
+    expiresAt: "2026-03-01T11:00",
+    revokedAt: expected,
+  });
+});
+
+it("отклоняет весь импорт, если он превращает отозванную запись в постоянную", () => {
+  const { result } = renderHook(() => useSimulator());
+  act(() => {
+    result.current.grantPermission(subject, "repository", bounds);
+  });
+  const { id } = result.current.config.permissions.at(-1)!;
+  act(() => {
+    result.current.revokePermission(id, "2026-03-01T09:30");
+  });
+  const before = result.current.exportJson();
+  const saved = localStorage.getItem(STORAGE_KEY);
+  const file = exportConfig({
+    ...result.current.config,
+    permissions: [{ id, subject, serviceId: "repository" }],
+  });
+  act(() => {
+    expect(result.current.importJson(file)).toEqual({
+      ok: false,
+      errors: [expect.stringMatching(/permissions\[0\].*revokedAt/)],
+    });
+  });
+  expect(result.current.exportJson()).toBe(before);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 });
 
