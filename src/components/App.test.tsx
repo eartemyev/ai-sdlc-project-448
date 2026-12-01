@@ -214,19 +214,23 @@ describe("экран расчёта доступа", () => {
   it("сохраняет допустимый выбор и сбрасывает исключённого фильтром сотрудника", async () => {
     loadTeam();
     const events = userEvent.setup();
+    const filter = screen.getByTestId("group-filter");
+    expect(filter).toHaveAccessibleName("Группа");
+    expect(filter).toHaveValue("");
+    expect(within(filter).getAllByRole("option")[0]).toHaveTextContent("Все группы");
     await pick("one", "repository");
     for (const group of ["north", "other", ""]) {
-      await events.selectOptions(screen.getByLabelText("Группа"), group);
+      await events.selectOptions(filter, group);
       expect(screen.getByLabelText("Сотрудник")).toHaveValue("one");
       expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     }
     for (const excludedGroup of ["namesake", "empty"]) {
-      await events.selectOptions(screen.getByLabelText("Группа"), excludedGroup);
+      await events.selectOptions(filter, excludedGroup);
       expect(screen.getByLabelText("Сотрудник")).toHaveValue("");
       expect(screen.getByLabelText("Сервис")).toHaveValue("repository");
       expect(screen.getByTestId("access-result")).toHaveTextContent("Выберите сотрудника и сервис");
       expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
-      await events.selectOptions(screen.getByLabelText("Группа"), "");
+      await events.selectOptions(filter, "");
       expect(screen.getByLabelText("Сотрудник")).toHaveValue("");
       await events.selectOptions(screen.getByLabelText("Сотрудник"), "one");
     }
