@@ -3,13 +3,8 @@ import { explainAccess, evaluatePermission } from "../domain/access";
 import type { ExplainedAccessResult, PermissionState } from "../domain/access";
 import type { Config, Subject, PermissionBounds } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import {
-  addPermission,
-  removePermission,
-  editPermission,
-  preserveRevocations,
-  revokePermission,
-} from "./permissions";
+import { buildImportPreview } from "./import-preview";
+import { addPermission, removePermission, editPermission, revokePermission } from "./permissions";
 import { localMinute, parseLocalMinute } from "./local-time";
 import { loadConfig, saveConfig } from "./storage";
 
@@ -33,9 +28,31 @@ export type {
 export type GrantResult = "granted" | "exists" | { error: string };
 export type EditResult = "updated" | "exists" | { error: string };
 export type RevokeResult = "revoked" | { error: string };
-export type ImportResult =
-  | { ok: true; preservedRevocations?: true }
-  | { ok: false; errors: string[] };
+export type ConfirmedImport = { ok: true; preservedRevocations?: true };
+
+export type ImportPreviewFieldChange = {
+  field: "subjectType" | "subjectId" | "serviceId" | "startsAt" | "expiresAt" | "revokedAt";
+  before?: string;
+  after?: string;
+};
+
+export type ImportPreview = {
+  empty: boolean;
+  rows: (
+    | { kind: "added" | "removed"; id: string }
+    | { kind: "changed"; id: string; fields: ImportPreviewFieldChange[] }
+    | { kind: "kept"; id: string; revokedAt: string; fields: ImportPreviewFieldChange[] }
+  )[];
+};
+
+const preparePreview = (base: Config, file: Config) => {
+  const result = buildImportPreview(base, file);
+  if (!result.ok) return result;
+  const { rows, empty, config, preservedIds } = result;
+  return { ok: true as const, preview: { rows, empty }, config, preservedIds, base, file };
+};
+
+type PendingImport = ReturnType<typeof preparePreview> | null;
 
 export type Simulator = {
   config: Config;
@@ -50,8 +67,11 @@ export type Simulator = {
   revokePermission: (permissionId: string, revokedAt?: string) => RevokeResult;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
-  /** Проверяет файл целиком, сохраняет отзывы совпадающих разрешений и применяет результат. */
-  importJson: (text: string) => ImportResult;
+  importPreview: ImportPreview | null;
+  importErrors: string[];
+  prepareImport: (text: string) => void;
+  cancelImport: () => void;
+  confirmImport: () => ConfirmedImport | null;
 };
 
 // Слой приложения единственный отдаёт компонентам конфигурацию и результат расчёта и единственный
@@ -60,6 +80,12 @@ export const useSimulator = (): Simulator => {
   const [config, setConfig] = useState<Config>(() => loadConfig(window.localStorage));
   // Чтение файла асинхронно. На момент импорта пользователь мог отозвать разрешение.
   const latestConfig = useRef(config);
+  const [pendingImport, setPendingImport] = useState<PendingImport>(null);
+  const latestImport = useRef<PendingImport>(null);
+  const updateImport = (next: PendingImport) => {
+    latestImport.current = next;
+    setPendingImport(next);
+  };
 
   const [evaluationTime, setEvaluationTime] = useState(() => localMinute(new Date()));
   const evaluationAt = parseLocalMinute(evaluationTime);
@@ -92,6 +118,9 @@ export const useSimulator = (): Simulator => {
     latestConfig.current = next;
     setConfig(next);
     saveConfig(window.localStorage, next);
+    if (latestImport.current?.ok) {
+      updateImport(preparePreview(next, latestImport.current.file));
+    }
   };
 
   return {
@@ -143,15 +172,26 @@ export const useSimulator = (): Simulator => {
       return "revoked";
     },
     exportJson: () => exportConfig(config),
-    importJson: (text) => {
-      const result = parseConfigFile(text);
-      if (!result.ok) {
-        return result;
+    importPreview: pendingImport?.ok ? pendingImport.preview : null,
+    importErrors: pendingImport?.ok === false ? pendingImport.errors : [],
+    prepareImport: (text) => {
+      const parsed = parseConfigFile(text);
+      updateImport(parsed.ok ? preparePreview(latestConfig.current, parsed.config) : parsed);
+    },
+    cancelImport: () => updateImport(null),
+    confirmImport: () => {
+      if (
+        !pendingImport?.ok ||
+        pendingImport !== latestImport.current ||
+        pendingImport.base !== latestConfig.current
+      ) {
+        return null;
       }
-      const merged = preserveRevocations(latestConfig.current, result.config);
-      if (!merged.ok) return merged;
-      replace(merged.config);
-      return merged.preservedRevocations ? { ok: true, preservedRevocations: true } : { ok: true };
+      updateImport(null);
+      replace(pendingImport.config);
+      return pendingImport.preservedIds.size > 0
+        ? { ok: true, preservedRevocations: true }
+        : { ok: true };
     },
   };
 };

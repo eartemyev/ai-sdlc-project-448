@@ -42,12 +42,12 @@ const options = (label: string) =>
     .map((option) => option.textContent);
 
 const uploadConfig = async (config: Config) => {
-  await userEvent
-    .setup()
-    .upload(
-      screen.getByLabelText("Импортировать конфигурацию"),
-      new File([exportConfig(config)], "config.json", { type: "application/json" }),
-    );
+  const events = userEvent.setup();
+  await events.upload(
+    screen.getByLabelText("Импортировать конфигурацию"),
+    new File([exportConfig(config)], "config.json", { type: "application/json" }),
+  );
+  await events.click(await screen.findByTestId("import-confirm"));
   await screen.findByText("Конфигурация заменена");
   await waitFor(() =>
     expect(screen.getByTestId("export-link")).toHaveAttribute(

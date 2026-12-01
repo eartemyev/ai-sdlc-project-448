@@ -23,7 +23,11 @@ export const App = () => {
     updatePermission,
     permissionState,
     exportJson,
-    importJson,
+    importPreview,
+    importErrors,
+    prepareImport,
+    cancelImport,
+    confirmImport,
     evaluationTime,
     setEvaluationTime,
     evaluationError,
@@ -175,9 +179,13 @@ export const App = () => {
         />
         <ConfigTransfer
           exportJson={exportJson}
-          onImport={(text) => {
-            const result = importJson(text);
-            if (result.ok) setPermissionsEditorVersion((version) => version + 1);
+          preview={importPreview}
+          errors={importErrors}
+          onPrepare={prepareImport}
+          onCancel={cancelImport}
+          onConfirm={() => {
+            const result = confirmImport();
+            if (result) setPermissionsEditorVersion((version) => version + 1);
             return result;
           }}
         />

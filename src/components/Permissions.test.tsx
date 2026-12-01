@@ -1,4 +1,4 @@
-﻿import { MantineProvider } from "@mantine/core";
+import { MantineProvider } from "@mantine/core";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -84,10 +84,124 @@ describe("импорт конфигурации", () => {
     permissions: [seedConfig.permissions[4]],
   };
 
-  it("заменяет конфигурацию целиком и сохраняет её в браузере", async () => {
-    renderApp();
+  it("оставляет доступ, файл экспорта и хранилище прежними при отмене и перезагрузке", async () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+    localStorage.setItem("other", "значение другого приложения");
+    const first = renderApp();
+    const events = userEvent.setup();
+    const selectAccess = () => pickAccess("Борис Каримов", "Репозиторий");
+    await selectAccess();
+    const access = screen.getByTestId("access-result").textContent;
+    expect(access).toBe("Доступ есть");
+    const snapshot = () => ({
+      access: screen.getByTestId("access-result").textContent,
+      file: decodeURIComponent(
+        screen.getByTestId("export-link").getAttribute("href")!.split(",")[1],
+      ),
+      storage: Object.entries(localStorage),
+    });
+    const before = snapshot();
+
     await upload(exportConfig(imported));
-    await screen.findByTestId("import-status");
+    const preview = await screen.findByTestId("import-preview");
+    expect(within(preview).getByTestId("import-preview-removed-p3")).toBeInTheDocument();
+    expect(snapshot()).toEqual(before);
+    await events.click(within(preview).getByTestId("import-cancel"));
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(snapshot()).toEqual(before);
+
+    await upload(exportConfig(imported));
+    await screen.findByTestId("import-preview");
+    first.unmount();
+    renderApp();
+    await selectAccess();
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("показывает точные различия по ID и меняет доступ по подтверждению", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "Вера Лисицына");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
+    await events.click(screen.getByTestId("permission-add"));
+    await events.click(screen.getByTestId("permission-remove-p5"));
+    await pickAccess("Борис Каримов", "Репозиторий");
+    const incoming = {
+      ...seedConfig,
+      permissions: seedConfig.permissions.map((permission) =>
+        permission.id === "p3" ? { ...permission, serviceId: "mail" } : permission,
+      ),
+    };
+    await upload(exportConfig(incoming));
+
+    const preview = await screen.findByTestId("import-preview");
+    expect(
+      within(preview)
+        .getAllByTestId(/^import-preview-(added|removed|changed|kept)-/)
+        .map((row) => row.dataset.testid)
+        .sort(),
+    ).toEqual([
+      "import-preview-added-p5",
+      "import-preview-changed-p3",
+      "import-preview-removed-p6",
+    ]);
+    expect(within(preview).getByTestId("import-cancel")).toBeEnabled();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+
+    await events.click(within(preview).getByTestId("import-confirm"));
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(incoming));
+    expect(decodeURIComponent(screen.getByTestId("export-link").getAttribute("href")!)).toBe(
+      `data:application/json;charset=utf-8,${exportConfig(incoming)}`,
+    );
+  });
+
+  it.each([
+    [seedConfig, "import-preview-empty", "Конфигурация совпадает с текущей"],
+    [
+      { ...seedConfig, users: seedConfig.users.map((user) => ({ ...user, name: "Другое имя" })) },
+      "import-preview",
+      "Конфигурация изменится",
+    ],
+  ] as const)(
+    "показывает совпадение или общее изменение без строк разрешений",
+    async (file, testId, text) => {
+      renderApp();
+      await upload(exportConfig(file));
+      const preview = await screen.findByTestId("import-preview");
+      expect(screen.getByTestId(testId)).toHaveTextContent(text);
+      expect(
+        within(preview).queryAllByTestId(/^import-preview-(added|removed|changed|kept)-/),
+      ).toEqual([]);
+      expect(within(preview).getByTestId("import-confirm")).toBeEnabled();
+      expect(within(preview).getByTestId("import-cancel")).toBeEnabled();
+    },
+  );
+
+  it("применяет показанное удаление единственного источника доступа", async () => {
+    renderApp();
+    await pickAccess("Борис Каримов", "Репозиторий");
+    expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
+
+    await upload(exportConfig(imported));
+    const preview = await screen.findByTestId("import-preview");
+    expect(within(preview).getByTestId("import-preview-removed-p3")).toBeVisible();
+    expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
+
+    await userEvent.setup().click(within(preview).getByTestId("import-confirm"));
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.getByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
+    expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
+    expect(decodeURIComponent(screen.getByTestId("export-link").getAttribute("href")!)).toBe(
+      `data:application/json;charset=utf-8,${exportConfig(imported)}`,
+    );
 
     const items = screen.getAllByTestId(/^permission-item-/);
     expect(items).toHaveLength(1);
@@ -108,14 +222,71 @@ describe("импорт конфигурации", () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
-  it("после ошибки следующий корректный файл принимается и сообщение об ошибке уходит", async () => {
+  it("заменяет предпросмотр ошибкой проверки и позволяет повторно выбрать тот же файл", async () => {
     renderApp();
-    await upload("{oops");
-    await screen.findByTestId("import-error");
-    await upload(exportConfig(imported));
+    const events = userEvent.setup();
+    const input = screen.getByTestId("import-input");
+    const valid = new File([exportConfig(imported)], "valid.json", { type: "application/json" });
+    await events.upload(input, valid);
+    await events.click(await screen.findByTestId("import-cancel"));
+    await events.upload(input, valid);
+    await screen.findByTestId("import-preview");
 
-    await screen.findByTestId("import-status");
+    await upload("{oops");
+    expect(await screen.findByTestId("import-error")).toHaveTextContent("Файл не разбирается");
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+
+    await events.upload(input, valid);
+    const preview = await screen.findByTestId("import-preview");
+    expect(within(preview).getByTestId("import-confirm")).toBeEnabled();
+    expect(within(preview).getByTestId("import-cancel")).toBeEnabled();
     expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+  });
+
+  it("оставляет предпросмотр последнего выбранного файла при обратном порядке чтений", async () => {
+    renderApp();
+    const first = new File([], "first.json", { type: "application/json" });
+    let finishFirst!: (text: string) => void;
+    vi.spyOn(first, "text").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishFirst = resolve;
+        }),
+    );
+    await userEvent.setup().upload(screen.getByTestId("import-input"), first);
+    await upload(exportConfig(imported));
+    expect(await screen.findByTestId("import-preview-removed-p3")).toBeInTheDocument();
+    await act(async () => finishFirst(exportConfig(seedConfig)));
+    expect(screen.getByTestId("import-preview-removed-p3")).toBeInTheDocument();
+    expect(screen.queryByTestId("import-preview-empty")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
+  });
+
+  it("убирает прежний статус при новом выборе и показывает ошибку чтения", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    await upload(exportConfig(imported));
+    await events.click(await screen.findByTestId("import-confirm"));
+    expect(screen.getByTestId("import-status")).toBeInTheDocument();
+    const before = Object.entries(localStorage);
+
+    const broken = new File([], "unreadable.json", { type: "application/json" });
+    let failReading!: (error: Error) => void;
+    vi.spyOn(broken, "text").mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          failReading = reject;
+        }),
+    );
+    await events.upload(screen.getByTestId("import-input"), broken);
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
+    await act(async () => failReading(new Error("Чтение недоступно")));
+    expect(screen.getByTestId("import-error")).toHaveTextContent("Не удалось прочитать файл");
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(Object.entries(localStorage)).toEqual(before);
   });
 });
 
@@ -255,6 +426,7 @@ it("завершает редактирование при импорте с п�
     expiresAt: "2026-04-01T12:00",
   };
   await upload(exportConfig(imported));
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
   await screen.findByTestId("import-status");
 
   expect(screen.queryByTestId("permission-save")).not.toBeInTheDocument();

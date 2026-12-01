@@ -36,6 +36,11 @@ const pick = () => {
 const time = (value: string) =>
   fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
 
+const uploadConfig = async (value: Config) => {
+  const file = new File([exportConfig(value)], "config.json", { type: "application/json" });
+  await userEvent.setup().upload(screen.getByTestId("import-input"), file);
+};
+
 it("немедленно пересчитывает пять минут интервала и убирает устаревший ответ при очистке", () => {
   load();
   pick();
@@ -178,6 +183,7 @@ it("принимает старый файл через import-input и сохр
       screen.getByTestId("import-input"),
       new File([exportConfig(oldConfig)], "old.json", { type: "application/json" }),
     );
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
   expect(await screen.findByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
   for (const value of ["2020-01-01T00:00", "2040-01-01T00:00"]) {
     time(value);
@@ -256,6 +262,7 @@ it("временная группа сохраняет сроки и резул�
       screen.getByTestId("import-input"),
       new File([exported], "temporary.json", { type: "application/json" }),
     );
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
   expect(await screen.findByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
   expect(screen.getByTestId("access-sources")).toHaveTextContent("Северная");
   view.unmount();
@@ -691,6 +698,7 @@ it("отозванная запись переживает экспорт, им�
       screen.getByTestId("import-input"),
       new File([exported], "revoked.json", { type: "application/json" }),
     );
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
   expect(await screen.findByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
   verify();
   first.unmount();
@@ -701,6 +709,7 @@ it("отозванная запись переживает экспорт, им�
 });
 
 it("импорт экспорта, сделанного до отзыва, сохраняет отзыв и возвращает другие правки", async () => {
+  const revokedAt = "2026-03-01T09:30";
   const first = load({
     ...config,
     services: [
@@ -708,16 +717,16 @@ it("импорт экспорта, сделанного до отзыва, со�
       { id: "mail", name: "Почта" },
     ],
     permissions: [
-      ...config.permissions,
+      { ...config.permissions[0], id: "p6" },
       { id: "mail", subject: { type: "user", id: "one" }, serviceId: "mail" },
     ],
   });
   pick();
-  time("2026-03-01T09:30");
+  time(revokedAt);
   expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
   const href = screen.getByTestId("export-link").getAttribute("href")!;
   const exported = decodeURIComponent(href.slice(href.indexOf(",") + 1));
-  fireEvent.click(screen.getByTestId("permission-revoke-temporary"));
+  fireEvent.click(screen.getByTestId("permission-revoke-p6"));
   expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
   fireEvent.click(screen.getByTestId("permission-remove-mail"));
   expect(screen.queryByTestId("permission-item-mail")).not.toBeInTheDocument();
@@ -728,26 +737,120 @@ it("импорт экспорта, сделанного до отзыва, со�
       screen.getByTestId("import-input"),
       new File([exported], "before-revoke.json", { type: "application/json" }),
     );
+  const preview = await screen.findByTestId("import-preview");
+  expect(within(preview).getByTestId("import-preview-kept-p6")).toHaveTextContent(revokedAt);
+  expect(within(preview).queryAllByTestId(/^import-preview-(added|removed|changed)-p6$/)).toEqual(
+    [],
+  );
+  expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+  await userEvent.setup().click(within(preview).getByTestId("import-confirm"));
   await screen.findByTestId("import-status");
   expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
   expect(screen.getByTestId("permission-item-mail")).toBeInTheDocument();
-  expect(screen.getByTestId("explanation-item-temporary")).toHaveAttribute(
-    "data-status",
-    "revoked",
-  );
-  expect(screen.getByTestId("permission-item-temporary")).toHaveTextContent(
-    "Отозвано с 2026-03-01T09:30",
-  );
+  expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "revoked");
+  expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(`Отозвано с ${revokedAt}`);
   expect(screen.getByTestId("import-status")).toHaveTextContent("Сохранены ранее заданные отзывы");
+  time("2026-03-01T09:31");
+  expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
+  expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+
+  const afterHref = screen.getByTestId("export-link").getAttribute("href")!;
+  const afterExport = decodeURIComponent(afterHref.slice(afterHref.indexOf(",") + 1));
+  const saved = localStorage.getItem(STORAGE_KEY);
+  expect(saved).toBe(afterExport);
+  expect(JSON.parse(afterExport).permissions).toContainEqual(
+    expect.objectContaining({ id: "p6", revokedAt }),
+  );
 
   first.unmount();
   renderApp();
   pick();
   time("2026-03-01T09:29");
   expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступ есть$/);
-  time("2026-03-01T09:30");
+  time(revokedAt);
   expect(screen.getByTestId("access-result")).toHaveTextContent(/^Доступа нет$/);
   expect(screen.getByTestId("permission-item-mail")).toBeInTheDocument();
+});
+
+it.each([
+  {
+    incomingRevocation: "2026-03-01T09:15",
+    kind: "changed",
+    revocationText: "Момент отзыва меняется с «2026-03-01T09:30» на «2026-03-01T09:15»",
+    appliedRevocation: "2026-03-01T09:15",
+  },
+  {
+    incomingRevocation: "2026-03-01T09:45",
+    kind: "kept",
+    revocationText: "Сохранится отзыв разрешения «temporary» с 2026-03-01T09:30",
+    appliedRevocation: "2026-03-01T09:30",
+  },
+])(
+  "показывает строку $kind с отзывом и изменением срока перед применением файла",
+  async ({ incomingRevocation, kind, revocationText, appliedRevocation }) => {
+    const [original] = config.permissions;
+    load({ ...config, permissions: [{ ...original, revokedAt: "2026-03-01T09:30" }] });
+    const incoming = { ...original, expiresAt: "2026-03-01T11:00", revokedAt: incomingRevocation };
+    await uploadConfig({ ...config, permissions: [incoming] });
+
+    const preview = await screen.findByTestId("import-preview");
+    const row = within(preview).getByTestId(`import-preview-${kind}-temporary`);
+    expect(within(preview).getAllByTestId(/^import-preview-(added|removed|changed|kept)-/)).toEqual(
+      [row],
+    );
+    expect(row).toHaveTextContent(revocationText);
+    expect(row).toHaveTextContent(
+      "Окончание срока меняется с «2026-03-01T10:00» на «2026-03-01T11:00»",
+    );
+
+    await userEvent.setup().click(within(preview).getByTestId("import-confirm"));
+    expect(screen.getByTestId("import-status")).toBeVisible();
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions).toEqual([
+      { ...incoming, revokedAt: appliedRevocation },
+    ]);
+  },
+);
+
+it("показывает сохранённый отзыв в уже открытом предпросмотре и применяет его", async () => {
+  load();
+  await uploadConfig(config);
+  const preview = await screen.findByTestId("import-preview");
+  expect(within(preview).getByTestId("import-preview-empty")).toBeVisible();
+
+  const revokedAt = "2026-03-01T09:30";
+  time(revokedAt);
+  const events = userEvent.setup();
+  await events.click(screen.getByTestId("permission-revoke-temporary"));
+
+  expect(within(preview).queryByTestId("import-preview-empty")).not.toBeInTheDocument();
+  expect(within(preview).getByTestId("import-preview-kept-temporary")).toHaveTextContent(
+    `Сохранится отзыв разрешения «temporary» с ${revokedAt}`,
+  );
+  await events.click(within(preview).getByTestId("import-confirm"));
+  expect(screen.getByTestId("import-status")).toHaveTextContent("Сохранены ранее заданные отзывы");
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions).toEqual([
+    { ...config.permissions[0], revokedAt },
+  ]);
+});
+
+it("показывает ошибку импорта постоянной записи, совпадающей с отозванной", async () => {
+  const { id, subject, serviceId } = config.permissions[0];
+  const current = {
+    ...config,
+    permissions: [{ ...config.permissions[0], revokedAt: "2026-03-01T09:30" }],
+  };
+  load(current);
+  const before = localStorage.getItem(STORAGE_KEY);
+  const exported = screen.getByTestId("export-link").getAttribute("href");
+  await uploadConfig({ ...config, permissions: [{ id, subject, serviceId }] });
+
+  expect(await screen.findByTestId("import-error")).toHaveTextContent(
+    "отозванное разрешение «temporary» нельзя сделать постоянным (revokedAt)",
+  );
+  expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+  expect(screen.getByTestId("export-link")).toHaveAttribute("href", exported);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
 });
 
 it("импорт временного файла без revokedAt сохраняет включённые границы без подстановки отзыва", async () => {
@@ -759,6 +862,7 @@ it("импорт временного файла без revokedAt сохраня
       screen.getByTestId("import-input"),
       new File([exportConfig(config)], "temporary-old.json", { type: "application/json" }),
     );
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
   expect(await screen.findByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
   expect(screen.getByTestId("permission-revoke-temporary")).toBeInTheDocument();
   expect(screen.getByTestId("permission-item-temporary")).not.toHaveTextContent("Отозвано с");

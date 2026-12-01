@@ -109,7 +109,7 @@ export const revokePermission = (
 export const preserveRevocations = (current: Config, imported: Config) => {
   const currentById = new Map(current.permissions.map((permission) => [permission.id, permission]));
   const errors: string[] = [];
-  let preservedRevocations = false;
+  const preservedIds = new Set<string>();
   const permissions = imported.permissions.map((permission, index) => {
     const previous = currentById.get(permission.id);
     if (
@@ -126,10 +126,10 @@ export const preserveRevocations = (current: Config, imported: Config) => {
       );
       return permission;
     }
-    preservedRevocations = true;
+    preservedIds.add(permission.id);
     return { ...permission, revokedAt: previous.revokedAt };
   });
   return errors.length > 0
     ? { ok: false as const, errors }
-    : { ok: true as const, config: { ...imported, permissions }, preservedRevocations };
+    : { ok: true as const, config: { ...imported, permissions }, preservedIds };
 };
