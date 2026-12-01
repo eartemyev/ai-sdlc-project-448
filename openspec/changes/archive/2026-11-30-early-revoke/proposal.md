@@ -26,6 +26,6 @@
 
 ## Impact
 
-Затронуты `src/domain/model.ts`, `src/domain/access.ts`, `src/app/local-time.ts`, `src/app/permissions.ts`, `src/app/index.ts`, `src/app/config-file.ts`, панели `PermissionsPanel`/`App` и соседние тесты. Новых зависимостей и сетевых запросов нет. Правила времени основаны на [ADR-0001](../../../docs/ADR/0001-time-representation.md).
+Затронуты `src/domain/model.ts`, `src/domain/access.ts`, `src/app/local-time.ts`, `src/app/permissions.ts`, `src/app/index.ts`, `src/app/config-file.ts`, панели `PermissionsPanel`/`App` и соседние тесты. Новых зависимостей и сетевых запросов нет. Правила времени основаны на [ADR-0001](../../../../docs/adr/0001-time-representation.md).
 
 Код временного доступа уже присутствует, но основные спецификации ещё описывают разрешения без сроков; `temporary-access` остаётся незавершённым изменением. Дельты `early-revoke` должны применяться после согласования базовых спецификаций временного доступа; нельзя архивировать перекрывающиеся дельты вслепую. При реализации требуется уточнить пункт 3 `docs/security-requirements.md`, сохранив требование изоляции выбранной записи.
